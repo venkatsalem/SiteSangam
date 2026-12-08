@@ -61,6 +61,8 @@ pub struct TabItem {
     pub icon: Option<IconSpec>,
     pub keep_awake: bool,
     #[serde(default)]
+    pub custom_title: bool,
+    #[serde(default)]
     pub hibernated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favicon_url: Option<String>,
@@ -97,6 +99,19 @@ impl Default for AppSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ClosedNote {
+    pub id: String,
+    pub title: String,
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub icon: Option<IconSpec>,
+    pub closed_at_ms: u64,
+    #[serde(default)]
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppStatePayload {
     pub active_workspace_id: String,
     pub workspaces: Vec<Workspace>,
@@ -104,6 +119,8 @@ pub struct AppStatePayload {
     pub tabs: Vec<TabItem>,
     #[serde(default)]
     pub settings: AppSettings,
+    #[serde(default)]
+    pub closed_notes: Vec<ClosedNote>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

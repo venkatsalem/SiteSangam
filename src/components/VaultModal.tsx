@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
   Eye,
@@ -51,6 +51,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   const [entries, setEntries] = useState<VaultEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const infoTimerRef = useRef<number | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [editingEntry, setEditingEntry] = useState<VaultEntry | 'new' | null>(null);
   const [formTitle, setFormTitle] = useState('');
@@ -162,16 +164,35 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     setEditingEntry(null);
   };
 
+  const showInfo = (msg: string) => {
+    if (infoTimerRef.current !== null) {
+      window.clearTimeout(infoTimerRef.current);
+    }
+    setInfo(msg);
+    infoTimerRef.current = window.setTimeout(() => {
+      infoTimerRef.current = null;
+      setInfo(null);
+    }, 2500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (infoTimerRef.current !== null) {
+        window.clearTimeout(infoTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleDelete = async (id: string) => {
     const res = await siteSangamApi.vault.remove(id);
+    setConfirmDeleteId(null);
     if (res.ok) setEntries(res.entries);
     else setError(res.error);
   };
 
   const handleCopy = async (label: string, val: string) => {
     await siteSangamApi.vault.copySecret(val);
-    setInfo(`${label} copied (auto-clears in 30s).`);
-    window.setTimeout(() => setInfo(null), 2500);
+    showInfo(`${label} copied (auto-clears in 30s).`);
   };
 
   const handleFill = async (entryId: string) => {
@@ -195,7 +216,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     setCurrentMaster('');
     setNextMaster('');
     setChangeMasterMode(false);
-    setInfo('Master password updated.');
+    showInfo('Master password updated.');
   };
 
   const toggleReveal = (id: string) => {
@@ -209,12 +230,16 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         className="modal-card"
         style={{ maxWidth: 640 }}
-        onClick={(e) => {
-          e.stopPropagation();
+        onClick={() => {
           siteSangamApi.vault.touch();
         }}
       >
@@ -247,7 +272,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                 </button>
               </>
             )}
-            <button type="button" className="icon-btn" onClick={onClose}>
+            <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
               <X size={16} />
             </button>
           </div>
@@ -276,7 +301,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                   value={masterPw}
                   onChange={(e) => setMasterPw(e.target.value)}
                   autoFocus
-                  placeholder="Minimum 6 characters..."
+                  placeholder={!status.exists ? 'Minimum 6 characters...' : 'Enter master password...'}
                 />
               </div>
               {!status.exists && (
@@ -369,6 +394,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                 <textarea
                   rows={3}
                   className="text-input"
+                  style={{ resize: 'vertical' }}
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
                 />
@@ -411,10 +437,10 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                           </button>
                         )}
                         <button type="button" className="secondary-btn" onClick={() => void handleCopy('Username', e.username)}>
-                          User
+                          Copy User
                         </button>
                         <button type="button" className="secondary-btn" onClick={() => void handleCopy('Password', e.password)}>
-                          Pass
+                          Copy Pass
                         </button>
                       </div>
                     </div>
@@ -448,12 +474,39 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                         <button type="button" className="icon-btn" title="Copy Password" onClick={() => void handleCopy('Password', e.password)}>
                           <Copy size={14} />
                         </button>
-                        <button type="button" className="icon-btn" title="Edit" onClick={() => openEditForm(e)}>
+                        <button type="button" className="icon-btn" title="Edit" aria-label="Edit entry" onClick={() => openEditForm(e)}>
                           <Pencil size={14} />
                         </button>
-                        <button type="button" className="icon-btn" title="Delete" onClick={() => void handleDelete(e.id)}>
-                          <Trash2 size={14} style={{ color: 'var(--danger)' }} />
-                        </button>
+                        {confirmDeleteId === e.id ? (
+                          <>
+                            <button
+                              type="button"
+                              className="danger-btn"
+                              style={{ padding: '4px 8px', fontSize: 11.5 }}
+                              onClick={() => void handleDelete(e.id)}
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              style={{ padding: '4px 8px', fontSize: 11.5 }}
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Delete"
+                            aria-label="Delete entry"
+                            onClick={() => setConfirmDeleteId(e.id)}
+                          >
+                            <Trash2 size={14} style={{ color: 'var(--danger)' }} />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

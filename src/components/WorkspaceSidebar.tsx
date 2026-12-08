@@ -1,41 +1,66 @@
 import React from 'react';
-import { Layers, Plus, Settings, Shield } from 'lucide-react';
+import { ArchiveRestore, Crosshair, Fingerprint, Plus, Settings, Shield, X } from 'lucide-react';
 import type { SessionProfile, TabItem, Workspace } from '../../shared/types';
 import { IconRenderer } from './IconRenderer';
 
 interface WorkspaceSidebarProps {
+  width: number;
+  isResizing: boolean;
+  onResizeStart: (e: React.MouseEvent) => void;
+  onResizeReset: () => void;
   workspaces: Workspace[];
   sessions: SessionProfile[];
   tabs: TabItem[];
   activeWorkspaceId: string;
   vaultUnlocked: boolean;
+  closedNotesCount: number;
+  errorToast?: string | null;
+  onDismissError?: () => void;
   onSelectWorkspace: (id: string) => void;
   onCreateWorkspace: () => void;
   onWorkspaceContextMenu: (e: React.MouseEvent, ws: Workspace) => void;
+  onOpenSessions: () => void;
   onOpenVault: () => void;
+  onOpenClosedNotes: () => void;
   onOpenSettings: () => void;
 }
 
 export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
+  width,
+  isResizing,
+  onResizeStart,
+  onResizeReset,
   workspaces,
   sessions,
   tabs,
   activeWorkspaceId,
   vaultUnlocked,
+  closedNotesCount,
+  errorToast,
+  onDismissError,
   onSelectWorkspace,
   onCreateWorkspace,
   onWorkspaceContextMenu,
+  onOpenSessions,
   onOpenVault,
+  onOpenClosedNotes,
   onOpenSettings,
 }) => {
   const sessionMap = new Map(sessions.map((s) => [s.id, s]));
+  const isIconOnly = width <= 92;
+  const isCompact = width <= 148;
 
   return (
-    <aside className="workspace-rail">
+    <aside
+      className={`workspace-rail ${isCompact ? 'compact' : ''} ${isIconOnly ? 'icon-only' : ''} ${
+        isResizing ? 'resizing' : ''
+      }`}
+      style={{ width }}
+    >
       <div className="workspace-rail-header">
         <span className="brand-title">
-          <Layers size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} />
-          SiteSangam
+          <Crosshair size={16} strokeWidth={2.2} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+          <span className="brand-text">SiteSangam</span>
         </span>
         <button
           type="button"
@@ -81,30 +106,94 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
         })}
       </div>
 
+      {errorToast && (
+        <div
+          className="error-banner"
+          role="alert"
+          style={{
+            margin: '0 8px 8px',
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 8,
+            fontSize: 12,
+            wordBreak: 'break-word',
+          }}
+        >
+          <span style={{ flex: 1 }}>{errorToast}</span>
+          {onDismissError && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Dismiss error"
+              onClick={onDismissError}
+              style={{ width: 18, height: 18, color: 'inherit' }}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="workspace-rail-footer">
         <button
           type="button"
-          className="rail-btn"
-          onClick={onOpenVault}
-          title="Password Vault (Ctrl/Cmd+Shift+Y)"
+          className="rail-icon-btn"
+          onClick={onOpenSessions}
+          title="Session Profiles"
+          aria-label="Session Profiles"
         >
-          <Shield
-            size={14}
-            strokeWidth={2}
-            style={{ color: vaultUnlocked ? 'var(--success)' : 'var(--text-secondary)' }}
-          />
-          Vault
+          <Fingerprint size={15} strokeWidth={2} />
         </button>
         <button
           type="button"
-          className="rail-btn"
-          onClick={onOpenSettings}
-          title="Settings & Sessions"
+          className="rail-icon-btn"
+          onClick={onOpenVault}
+          title="Password Vault (Ctrl/Cmd+Shift+Y)"
+          aria-label="Password Vault"
         >
-          <Settings size={14} strokeWidth={2} />
-          Settings
+          <Shield
+            size={15}
+            strokeWidth={2}
+            style={{ color: vaultUnlocked ? 'var(--success)' : 'var(--text-secondary)' }}
+          />
+        </button>
+        <button
+          type="button"
+          className="rail-icon-btn"
+          onClick={onOpenClosedNotes}
+          title={
+            closedNotesCount > 0
+              ? `Closed Notes (${closedNotesCount})`
+              : 'Closed Notes Recovery'
+          }
+          aria-label="Closed Notes Recovery"
+        >
+          <ArchiveRestore size={15} strokeWidth={2} />
+          {closedNotesCount > 0 && (
+            <span className="rail-icon-badge">
+              {closedNotesCount > 99 ? '99+' : closedNotesCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          className="rail-icon-btn"
+          onClick={onOpenSettings}
+          title="Settings"
+          aria-label="Settings"
+        >
+          <Settings size={15} strokeWidth={2} />
         </button>
       </div>
+      <div
+        className="rail-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize workspace sidebar"
+        title="Drag to resize sidebar (double-click to reset)"
+        onMouseDown={onResizeStart}
+        onDoubleClick={onResizeReset}
+      />
     </aside>
   );
 };

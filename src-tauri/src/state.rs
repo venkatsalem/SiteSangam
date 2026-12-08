@@ -100,10 +100,12 @@ pub fn default_app_state() -> AppStatePayload {
             session_id_override: None,
             icon: None,
             keep_awake: false,
+            custom_title: false,
             hibernated: false,
             favicon_url: None,
         }],
         settings: AppSettings::default(),
+        closed_notes: Vec::new(),
     }
 }
 
@@ -126,10 +128,18 @@ pub fn load_persisted_state(app_data_dir: &Path) -> AppStatePayload {
         return default_app_state();
     }
 
-    // On cold launch, web tabs start unloaded (hibernated when they have a URL) and are
-    // lazily woken on selection, keeping startup fast and low-memory.
+    // On cold launch, keep the initially active tab awake and mark background web tabs
+    // hibernated so they wake lazily on selection, avoiding a startup hibernation flash.
+    let active_tab_id = state
+        .workspaces
+        .iter()
+        .find(|w| w.id == state.active_workspace_id)
+        .and_then(|w| w.active_tab_id.clone());
+
     for tab in &mut state.tabs {
-        tab.hibernated = tab.kind == TabKind::Web && !tab.url.trim().is_empty();
+        let is_initial_active = active_tab_id.as_deref() == Some(tab.id.as_str());
+        tab.hibernated =
+            !is_initial_active && tab.kind == TabKind::Web && !tab.url.trim().is_empty();
     }
     state
 }

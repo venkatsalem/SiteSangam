@@ -553,7 +553,6 @@ impl BrowserManager {
             };
 
             guard.active_web_tab_id = Some(tab_id.to_owned());
-            guard.overlay_active = false;
             if let Some(lv) = guard.live_views.get_mut(tab_id) {
                 lv.last_active_at = Instant::now();
             }
@@ -603,9 +602,8 @@ impl BrowserManager {
         let parsed = Url::parse(&normalized_url)
             .map_err(|e| format!("Invalid URL '{}': {}", raw_url, e))?;
 
-        let (existing, bounds, insets, window_visible) = {
+        let (existing, bounds, insets, can_show) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.overlay_active = false;
             guard.active_web_tab_id = Some(tab_id.to_owned());
             if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.url = normalized_url.clone();
@@ -624,16 +622,18 @@ impl BrowserManager {
                 existing,
                 guard.viewport,
                 guard.physical_insets,
-                guard.window_visible,
+                guard.window_visible && !guard.overlay_active,
             )
         };
 
         if let Some(wv) = existing {
-            if window_visible {
+            if can_show {
                 if let Some((pos, size)) = self.resolve_physical_bounds(bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
                 }
+            } else {
+                let _ = wv.hide();
             }
             wv.navigate(parsed)
                 .map_err(|e| format!("Navigation failed: {}", e))?;
@@ -802,7 +802,7 @@ impl BrowserManager {
                             if favicon_url.is_some() {
                                 tab.favicon_url = favicon_url.clone();
                             }
-                            if tab.title.is_empty() || tab.title == "New Tab" {
+                            if !tab.custom_title && (tab.title.is_empty() || tab.title == "New Tab") {
                                 if let Some(host) = payload.url().host_str() {
                                     tab.title = host.to_owned();
                                 }
@@ -828,7 +828,9 @@ impl BrowserManager {
                     if let Some(tab) =
                         guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id_title)
                     {
-                        tab.title = clean.to_owned();
+                        if !tab.custom_title {
+                            tab.title = clean.to_owned();
+                        }
                     }
                 }
                 let _ = app_title.emit(

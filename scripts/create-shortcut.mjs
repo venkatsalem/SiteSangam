@@ -53,7 +53,8 @@ if (process.platform === "win32") {
     process.exit(1);
   }
 
-  const iconLocation = `${exePath},0`;
+  const icoPath = path.join(rootDir, "src-tauri", "icons", "icon.ico");
+  const iconLocation = fs.existsSync(icoPath) ? icoPath : `${exePath},0`;
   const targets = [];
   if (createDesktop) {
     targets.push({ label: "Desktop shortcut", folder: "Desktop" });

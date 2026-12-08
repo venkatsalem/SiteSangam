@@ -3,26 +3,29 @@ import {
   ArrowLeft,
   ArrowRight,
   Coffee,
-  FileText,
   Lock,
   Moon,
   RotateCw,
   Shield,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
   AppSettings,
   AppStatePayload,
+  ClosedNote,
   IconSpec,
   SessionProfile,
   TabItem,
   VaultStatus,
   Workspace,
 } from '../shared/types';
+import { ClosedNotesModal } from './components/ClosedNotesModal';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { IconPickerModal } from './components/IconPickerModal';
 import { NewTabView } from './components/NewTabView';
 import { NoteView } from './components/NoteView';
+import { SessionsModal } from './components/SessionsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TabBar } from './components/TabBar';
 import { VaultModal } from './components/VaultModal';
@@ -41,10 +44,22 @@ function defaultTitleFromUrl(url: string): string {
   }
 }
 
+function normalizeClientUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed;
+  }
+  if (!trimmed.includes(' ') && (trimmed.includes('.') || trimmed.startsWith('localhost'))) {
+    return `https://${trimmed}`;
+  }
+  return `https://duckduckgo.com/?q=${encodeURIComponent(trimmed)}`;
+}
+
 type PromptModalState =
   | { kind: 'new-workspace'; initialValue: string }
   | { kind: 'rename-workspace'; workspaceId: string; initialValue: string }
   | { kind: 'rename-tab'; tabId: string; initialValue: string }
+  | { kind: 'edit-tab-url'; tabId: string; initialValue: string }
   | { kind: 'new-session-for-tab'; tabId: string; initialValue: string }
   | null;
 
@@ -63,8 +78,37 @@ const SESSION_COLORS = [
   '#22d3ee',
 ];
 
+const RAIL_WIDTH_KEY = 'sitesangam.railWidth.v1';
+const DEFAULT_RAIL_WIDTH = 224;
+const MIN_RAIL_WIDTH = 56;
+const MAX_RAIL_WIDTH = 340;
+
+function clampRailWidth(value: number): number {
+  return Math.min(MAX_RAIL_WIDTH, Math.max(MIN_RAIL_WIDTH, Math.round(value)));
+}
+
+function loadSavedRailWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(RAIL_WIDTH_KEY);
+    if (!raw) return DEFAULT_RAIL_WIDTH;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampRailWidth(parsed) : DEFAULT_RAIL_WIDTH;
+  } catch {
+    return DEFAULT_RAIL_WIDTH;
+  }
+}
+
+function nextDefaultWorkspaceName(workspaces: Workspace[]): string {
+  const existing = new Set(workspaces.map((w) => w.name.trim().toLowerCase()));
+  if (!existing.has('work')) return 'Work';
+  let idx = 2;
+  while (existing.has(`workspace ${idx}`)) idx += 1;
+  return `Workspace ${idx}`;
+}
+
 export const App: React.FC = () => {
   const [appState, setAppState] = useState<AppStatePayload | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const latestStateRef = useRef<AppStatePayload | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [wakeCounter, setWakeCounter] = useState(0);
@@ -78,20 +122,28 @@ export const App: React.FC = () => {
   });
 
   const [vaultOpen, setVaultOpen] = useState(false);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [closedNotesOpen, setClosedNotesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [iconTarget, setIconTarget] = useState<IconTarget>(null);
   const [promptModal, setPromptModal] = useState<PromptModalState>(null);
   const [promptValue, setPromptValue] = useState('');
+  const [promptError, setPromptError] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     items: ContextMenuItem[];
   } | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [railWidth, setRailWidth] = useState<number>(() => loadSavedRailWidth());
+  const [isResizingRail, setIsResizingRail] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const urlFocusedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+  const errorTimerRef = useRef<number | null>(null);
+  const railDragCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     latestStateRef.current = appState;
@@ -100,7 +152,22 @@ export const App: React.FC = () => {
   const showError = useCallback((err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
     setErrorToast(msg);
-    window.setTimeout(() => setErrorToast(null), 4000);
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+    }
+    errorTimerRef.current = window.setTimeout(() => {
+      errorTimerRef.current = null;
+      setErrorToast(null);
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+      }
+      railDragCleanupRef.current?.();
+    };
   }, []);
 
   const scheduleSave = useCallback((next: AppStatePayload) => {
@@ -146,15 +213,29 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  const loadInitialState = useCallback(() => {
+    setLoadError(null);
+    void siteSangamApi
+      .loadAppState()
+      .then((loaded) => {
+        setLoadError(null);
+        setAppState(loaded);
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLoadError(msg);
+      });
+  }, []);
+
   // Load initial state, vault status, and zoom shortcuts
   useEffect(() => {
     installShellZoomShortcuts(() => {
       window.requestAnimationFrame(pushStageBounds);
       window.setTimeout(pushStageBounds, 60);
     });
-    void siteSangamApi.loadAppState().then(setAppState).catch(showError);
+    loadInitialState();
     void siteSangamApi.vault.status().then(setVaultStatus).catch(() => {});
-  }, [pushStageBounds, showError]);
+  }, [loadInitialState, pushStageBounds]);
 
   // System dark-mode watcher
   useEffect(() => {
@@ -173,6 +254,40 @@ export const App: React.FC = () => {
     void siteSangamApi.setThemeSource(themePreference).catch(() => {});
   }, [resolvedTheme, themePreference]);
 
+  const handleOpenUrlInNewTab = useCallback(
+    (url: string, sourceTabId?: string) => {
+      persistFunctional((prev) => {
+        const sourceTab = sourceTabId ? prev.tabs.find((t) => t.id === sourceTabId) : undefined;
+        const targetWsId = sourceTab?.workspaceId ?? prev.activeWorkspaceId;
+        const newId = makeId();
+        const created: TabItem = {
+          id: newId,
+          workspaceId: targetWsId,
+          kind: 'web',
+          url,
+          title: defaultTitleFromUrl(url),
+          pinned: false,
+          sessionIdOverride: sourceTab?.sessionIdOverride ?? null,
+          icon: null,
+          keepAwake: false,
+          customTitle: false,
+          hibernated: false,
+          faviconUrl: null,
+        };
+        return {
+          ...prev,
+          activeWorkspaceId: targetWsId,
+          tabs: [...prev.tabs, created],
+          workspaces: prev.workspaces.map((w) =>
+            w.id === targetWsId ? { ...w, activeTabId: newId } : w
+          ),
+        };
+      });
+      setWakeCounter((c) => c + 1);
+    },
+    [persistFunctional]
+  );
+
   // Subscribe to backend events (navigation, title, hibernation, popups, window restore, vault lock)
   useEffect(() => {
     const unsubNav = siteSangamApi.onTabNavigated((ev) => {
@@ -180,8 +295,9 @@ export const App: React.FC = () => {
         ...prev,
         tabs: prev.tabs.map((t) => {
           if (t.id !== ev.tabId) return t;
-          const nextTitle =
-            !t.title || t.title === 'New Tab' || t.title.includes('.')
+          const nextTitle = t.customTitle
+            ? t.title
+            : !t.title || t.title === 'New Tab'
               ? defaultTitleFromUrl(ev.url)
               : t.title;
           return {
@@ -198,7 +314,9 @@ export const App: React.FC = () => {
     const unsubTitle = siteSangamApi.onTabTitleChanged((ev) => {
       persistFunctional((prev) => ({
         ...prev,
-        tabs: prev.tabs.map((t) => (t.id === ev.tabId ? { ...t, title: ev.title } : t)),
+        tabs: prev.tabs.map((t) =>
+          t.id === ev.tabId && !t.customTitle ? { ...t, title: ev.title } : t
+        ),
       }));
     });
 
@@ -215,33 +333,7 @@ export const App: React.FC = () => {
     });
 
     const unsubNewTab = siteSangamApi.onOpenUrlInNewTab((ev) => {
-      persistFunctional((prev) => {
-        const sourceTab = prev.tabs.find((t) => t.id === ev.sourceTabId);
-        const targetWsId = sourceTab?.workspaceId ?? prev.activeWorkspaceId;
-        const newId = makeId();
-        const created: TabItem = {
-          id: newId,
-          workspaceId: targetWsId,
-          kind: 'web',
-          url: ev.url,
-          title: defaultTitleFromUrl(ev.url),
-          pinned: false,
-          sessionIdOverride: sourceTab?.sessionIdOverride ?? null,
-          icon: null,
-          keepAwake: false,
-          hibernated: false,
-          faviconUrl: null,
-        };
-        return {
-          ...prev,
-          activeWorkspaceId: targetWsId,
-          tabs: [...prev.tabs, created],
-          workspaces: prev.workspaces.map((w) =>
-            w.id === targetWsId ? { ...w, activeTabId: newId } : w
-          ),
-        };
-      });
-      setWakeCounter((c) => c + 1);
+      handleOpenUrlInNewTab(ev.url, ev.sourceTabId);
     });
 
     let restoreRafId: number | null = null;
@@ -275,7 +367,7 @@ export const App: React.FC = () => {
       unsubRestored();
       unsubLock();
     };
-  }, [persistFunctional, pushStageBounds]);
+  }, [handleOpenUrlInNewTab, persistFunctional, pushStageBounds]);
 
   const activeWorkspace = useMemo(() => {
     if (!appState) return null;
@@ -311,6 +403,7 @@ export const App: React.FC = () => {
   }, [appState, activeEffectiveSessionId]);
 
   useEffect(() => {
+    if (urlFocusedRef.current) return;
     if (activeTab?.kind === 'web') {
       setUrlInput(activeTab.url);
     } else {
@@ -350,6 +443,53 @@ export const App: React.FC = () => {
     };
   }, [appState !== null, activeTab?.kind, pushStageBounds]);
 
+  const handleRailResizeStart = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      railDragCleanupRef.current?.();
+      setIsResizingRail(true);
+      let latest = railWidth;
+
+      const onMouseMove = (ev: MouseEvent) => {
+        latest = clampRailWidth(ev.clientX);
+        setRailWidth(latest);
+      };
+
+      const finish = () => {
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', finish);
+        railDragCleanupRef.current = null;
+        setIsResizingRail(false);
+        try {
+          window.localStorage.setItem(RAIL_WIDTH_KEY, String(latest));
+        } catch {
+          // ignore storage errors
+        }
+        window.requestAnimationFrame(pushStageBounds);
+        window.setTimeout(pushStageBounds, 60);
+      };
+
+      railDragCleanupRef.current = () => {
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', finish);
+      };
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', finish);
+    },
+    [pushStageBounds, railWidth]
+  );
+
+  const handleRailResizeReset = useCallback(() => {
+    setRailWidth(DEFAULT_RAIL_WIDTH);
+    try {
+      window.localStorage.removeItem(RAIL_WIDTH_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    window.requestAnimationFrame(pushStageBounds);
+    window.setTimeout(pushStageBounds, 60);
+  }, [pushStageBounds]);
+
   // Hide child WebViews whenever UI overlays (modals, menus, notes, blank tabs) occupy the stage
   const isWebContentActive =
     Boolean(activeTab) &&
@@ -357,7 +497,14 @@ export const App: React.FC = () => {
     activeTab!.url.trim().length > 0 &&
     !activeTab!.hibernated;
   const hasOverlay =
-    vaultOpen || settingsOpen || iconTarget !== null || promptModal !== null || ctxMenu !== null;
+    isResizingRail ||
+    vaultOpen ||
+    sessionsOpen ||
+    closedNotesOpen ||
+    settingsOpen ||
+    iconTarget !== null ||
+    promptModal !== null ||
+    ctxMenu !== null;
 
   useEffect(() => {
     void siteSangamApi.setOverlayActive(hasOverlay || !isWebContentActive).catch(() => {});
@@ -447,6 +594,124 @@ export const App: React.FC = () => {
     });
   }, [appState, activeWorkspace, scheduleSave]);
 
+  const archiveNoteTabs = useCallback(
+    (tabsToArchive: TabItem[], workspaces: Workspace[], existing: ClosedNote[] = []): ClosedNote[] => {
+      if (tabsToArchive.length === 0) return existing;
+      const wsMap = new Map(workspaces.map((w) => [w.id, w.name]));
+      const now = Date.now();
+      const archived: ClosedNote[] = tabsToArchive.map((tab) => ({
+        id: tab.id,
+        title: tab.title || 'Notes',
+        workspaceId: tab.workspaceId,
+        workspaceName: wsMap.get(tab.workspaceId) ?? 'Workspace',
+        icon: tab.icon,
+        closedAtMs: now,
+        preview: '',
+      }));
+
+      for (const tab of tabsToArchive) {
+        void siteSangamApi
+          .readNote(tab.id)
+          .then((text) => {
+            const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 140);
+            if (!snippet) return;
+            persistFunctional((prev) => ({
+              ...prev,
+              closedNotes: (prev.closedNotes ?? []).map((cn) =>
+                cn.id === tab.id ? { ...cn, preview: snippet } : cn
+              ),
+            }));
+          })
+          .catch(() => {});
+      }
+
+      const archivedIds = new Set(archived.map((n) => n.id));
+      return [...archived, ...existing.filter((cn) => !archivedIds.has(cn.id))].slice(0, 50);
+    },
+    [persistFunctional]
+  );
+
+  const handleRestoreClosedNote = useCallback(
+    (noteId: string) => {
+      if (!appState) return;
+      const entry = (appState.closedNotes ?? []).find((cn) => cn.id === noteId);
+      if (!entry) return;
+      const targetWsId = appState.workspaces.some((w) => w.id === entry.workspaceId)
+        ? entry.workspaceId
+        : appState.activeWorkspaceId;
+
+      const restoredTab: TabItem = {
+        id: entry.id,
+        workspaceId: targetWsId,
+        kind: 'note',
+        url: '',
+        title: entry.title || 'Notes',
+        pinned: false,
+        sessionIdOverride: null,
+        icon: entry.icon ?? { kind: 'lucide', value: 'FileText' },
+        keepAwake: false,
+        hibernated: false,
+        faviconUrl: null,
+      };
+
+      scheduleSave({
+        ...appState,
+        activeWorkspaceId: targetWsId,
+        tabs: [...appState.tabs.filter((t) => t.id !== entry.id), restoredTab],
+        workspaces: appState.workspaces.map((w) =>
+          w.id === targetWsId ? { ...w, activeTabId: entry.id } : w
+        ),
+        closedNotes: (appState.closedNotes ?? []).filter((cn) => cn.id !== noteId),
+      });
+      setClosedNotesOpen(false);
+    },
+    [appState, scheduleSave]
+  );
+
+  const handleDeleteClosedNote = useCallback(
+    (noteId: string) => {
+      if (!appState) return;
+      void siteSangamApi.deleteNote(noteId).catch(() => {});
+      scheduleSave({
+        ...appState,
+        closedNotes: (appState.closedNotes ?? []).filter((cn) => cn.id !== noteId),
+      });
+    },
+    [appState, scheduleSave]
+  );
+
+  const handleClearClosedNotes = useCallback(() => {
+    if (!appState) return;
+    for (const cn of appState.closedNotes ?? []) {
+      void siteSangamApi.deleteNote(cn.id).catch(() => {});
+    }
+    scheduleSave({
+      ...appState,
+      closedNotes: [],
+    });
+  }, [appState, scheduleSave]);
+
+  const handleReorderTab = useCallback(
+    (sourceTabId: string, targetTabId: string, placeAfter: boolean) => {
+      if (!appState || sourceTabId === targetTabId) return;
+      const source = appState.tabs.find((t) => t.id === sourceTabId);
+      const target = appState.tabs.find((t) => t.id === targetTabId);
+      if (!source || !target) return;
+      if (source.workspaceId !== target.workspaceId || source.pinned !== target.pinned) return;
+
+      const remaining = appState.tabs.filter((t) => t.id !== sourceTabId);
+      const targetIdx = remaining.findIndex((t) => t.id === targetTabId);
+      if (targetIdx === -1) return;
+      remaining.splice(placeAfter ? targetIdx + 1 : targetIdx, 0, source);
+
+      scheduleSave({
+        ...appState,
+        tabs: remaining,
+      });
+    },
+    [appState, scheduleSave]
+  );
+
   const handleCloseTab = useCallback(
     (tabId: string, forcePinned = false) => {
       if (!appState || !activeWorkspace) return;
@@ -454,9 +719,10 @@ export const App: React.FC = () => {
       if (!target) return;
       if (target.pinned && !forcePinned) return;
 
-      if (target.kind === 'note') {
-        void siteSangamApi.deleteNote(tabId).catch(() => {});
-      }
+      const nextClosedNotes =
+        target.kind === 'note'
+          ? archiveNoteTabs([target], appState.workspaces, appState.closedNotes ?? [])
+          : appState.closedNotes ?? [];
 
       const remaining = appState.tabs.filter((t) => t.id !== tabId);
       let wsTabs = remaining.filter((t) => t.workspaceId === activeWorkspace.id);
@@ -490,9 +756,10 @@ export const App: React.FC = () => {
         workspaces: appState.workspaces.map((w) =>
           w.id === activeWorkspace.id ? { ...w, activeTabId: nextActiveTabId } : w
         ),
+        closedNotes: nextClosedNotes,
       });
     },
-    [appState, activeWorkspace, scheduleSave]
+    [appState, activeWorkspace, archiveNoteTabs, scheduleSave]
   );
 
   const handleNavigateTab = async (tabId: string, rawUrl: string) => {
@@ -560,13 +827,21 @@ export const App: React.FC = () => {
   const openPrompt = (modal: Exclude<PromptModalState, null>) => {
     setPromptModal(modal);
     setPromptValue(modal.initialValue);
+    setPromptError(null);
   };
 
   const submitPrompt = (e: React.FormEvent) => {
     e.preventDefault();
     if (!appState || !promptModal) return;
     const val = promptValue.trim();
-    if (!val) return;
+    if (!val) {
+      setPromptError(
+        promptModal.kind === 'edit-tab-url'
+          ? 'Please enter a URL or search query.'
+          : 'Please enter a non-empty name.'
+      );
+      return;
+    }
 
     if (promptModal.kind === 'new-workspace') {
       const wsId = makeId();
@@ -576,7 +851,7 @@ export const App: React.FC = () => {
         id: wsId,
         name: val,
         defaultSessionId: defaultSess,
-        icon: { kind: 'lucide', value: 'Briefcase' },
+        icon: { kind: 'lucide', value: 'Layers' },
         activeTabId: tabId,
       };
       const starterTab: TabItem = {
@@ -609,9 +884,29 @@ export const App: React.FC = () => {
       scheduleSave({
         ...appState,
         tabs: appState.tabs.map((t) =>
-          t.id === promptModal.tabId ? { ...t, title: val } : t
+          t.id === promptModal.tabId ? { ...t, title: val, customTitle: true } : t
         ),
       });
+    } else if (promptModal.kind === 'edit-tab-url') {
+      const normalized = normalizeClientUrl(val);
+      if (activeTab?.id === promptModal.tabId) {
+        void handleNavigateTab(promptModal.tabId, val);
+      } else {
+        void siteSangamApi.hibernateTab(promptModal.tabId).catch(() => {});
+        scheduleSave({
+          ...appState,
+          tabs: appState.tabs.map((t) =>
+            t.id === promptModal.tabId
+              ? {
+                  ...t,
+                  url: normalized,
+                  hibernated: true,
+                  title: t.customTitle ? t.title : defaultTitleFromUrl(normalized),
+                }
+              : t
+          ),
+        });
+      }
     } else if (promptModal.kind === 'new-session-for-tab') {
       const newSessId = makeId();
       const color = SESSION_COLORS[appState.sessions.length % SESSION_COLORS.length];
@@ -677,10 +972,14 @@ export const App: React.FC = () => {
         separatorBefore: true,
         onSelect: () => {
           const remainingWs = appState.workspaces.filter((w) => w.id !== ws.id);
-          const removedTabs = appState.tabs.filter((t) => t.workspaceId === ws.id);
-          for (const rt of removedTabs) {
-            if (rt.kind === 'note') void siteSangamApi.deleteNote(rt.id).catch(() => {});
-          }
+          const removedNoteTabs = appState.tabs.filter(
+            (t) => t.workspaceId === ws.id && t.kind === 'note'
+          );
+          const nextClosedNotes = archiveNoteTabs(
+            removedNoteTabs,
+            appState.workspaces,
+            appState.closedNotes ?? []
+          );
           const remainingTabs = appState.tabs.filter((t) => t.workspaceId !== ws.id);
           const nextActiveWs =
             appState.activeWorkspaceId === ws.id ? remainingWs[0].id : appState.activeWorkspaceId;
@@ -689,6 +988,7 @@ export const App: React.FC = () => {
             activeWorkspaceId: nextActiveWs,
             workspaces: remainingWs,
             tabs: remainingTabs,
+            closedNotes: nextClosedNotes,
           });
         },
       });
@@ -705,7 +1005,6 @@ export const App: React.FC = () => {
       {
         id: 'tab-pin',
         label: tab.pinned ? 'Unpin Tab' : 'Pin Tab',
-        checked: tab.pinned,
         onSelect: () => {
           scheduleSave({
             ...appState,
@@ -721,6 +1020,16 @@ export const App: React.FC = () => {
         onSelect: () =>
           openPrompt({ kind: 'rename-tab', tabId: tab.id, initialValue: tab.title }),
       },
+      ...(tab.kind === 'web'
+        ? [
+            {
+              id: 'tab-edit-url',
+              label: 'Edit URL...',
+              onSelect: () =>
+                openPrompt({ kind: 'edit-tab-url', tabId: tab.id, initialValue: tab.url }),
+            },
+          ]
+        : []),
       {
         id: 'tab-icon',
         label: 'Change Icon...',
@@ -839,9 +1148,12 @@ export const App: React.FC = () => {
           const toRemove = appState.tabs.filter(
             (t) => t.workspaceId === tab.workspaceId && t.id !== tab.id && !t.pinned
           );
-          for (const rem of toRemove) {
-            if (rem.kind === 'note') void siteSangamApi.deleteNote(rem.id).catch(() => {});
-          }
+          const removedNoteTabs = toRemove.filter((t) => t.kind === 'note');
+          const nextClosedNotes = archiveNoteTabs(
+            removedNoteTabs,
+            appState.workspaces,
+            appState.closedNotes ?? []
+          );
           const removeIds = new Set(toRemove.map((t) => t.id));
           scheduleSave({
             ...appState,
@@ -849,6 +1161,7 @@ export const App: React.FC = () => {
             workspaces: appState.workspaces.map((w) =>
               w.id === tab.workspaceId ? { ...w, activeTabId: tab.id } : w
             ),
+            closedNotes: nextClosedNotes,
           });
         },
       },
@@ -857,9 +1170,68 @@ export const App: React.FC = () => {
     setCtxMenu({ x: e.clientX, y: e.clientY, items });
   };
 
-  // Global keyboard shortcuts
+  const handleSessionChipMenu = (e: React.MouseEvent, tab: TabItem) => {
+    if (!appState || !activeWorkspace) return;
+    const effectiveSessionId = tab.sessionIdOverride ?? activeWorkspace.defaultSessionId;
+    const items: ContextMenuItem[] = [
+      {
+        id: 'chip-sess-default',
+        label: 'Use Workspace Default Session',
+        checked: tab.sessionIdOverride === null,
+        sectionTitle: 'Tab Session Profile',
+        onSelect: () => handleChangeTabSession(tab.id, null),
+      },
+      ...appState.sessions.map((sess) => ({
+        id: `chip-sess-${sess.id}`,
+        label: sess.name,
+        checked: tab.sessionIdOverride !== null && effectiveSessionId === sess.id,
+        onSelect: () => handleChangeTabSession(tab.id, sess.id),
+      })),
+      {
+        id: 'chip-sess-new',
+        label: '+ New Isolated Session for Tab...',
+        separatorBefore: true,
+        onSelect: () =>
+          openPrompt({
+            kind: 'new-session-for-tab',
+            tabId: tab.id,
+            initialValue: `${tab.title || 'Isolated'} Session`,
+          }),
+      },
+    ];
+    const rect = e.currentTarget.getBoundingClientRect();
+    setCtxMenu({ x: rect.left, y: rect.bottom + 4, items });
+  };
+
+  // Global keyboard shortcuts & Escape to close topmost modal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (promptModal) {
+          setPromptModal(null);
+          return;
+        }
+        if (iconTarget) {
+          setIconTarget(null);
+          return;
+        }
+        if (closedNotesOpen) {
+          setClosedNotesOpen(false);
+          return;
+        }
+        if (sessionsOpen) {
+          setSessionsOpen(false);
+          return;
+        }
+        if (vaultOpen) {
+          setVaultOpen(false);
+          return;
+        }
+        if (settingsOpen) {
+          setSettingsOpen(false);
+          return;
+        }
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       if (key === 't') {
@@ -881,7 +1253,17 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, handleCloseTab, handleNewTab]);
+  }, [
+    activeTab,
+    closedNotesOpen,
+    handleCloseTab,
+    handleNewTab,
+    iconTarget,
+    promptModal,
+    sessionsOpen,
+    settingsOpen,
+    vaultOpen,
+  ]);
 
   if (!appState || !activeWorkspace) {
     return (
@@ -889,12 +1271,26 @@ export const App: React.FC = () => {
         style={{
           height: '100%',
           display: 'flex',
+          flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
+          gap: 12,
+          padding: 24,
           color: 'var(--text-secondary)',
         }}
       >
-        Loading SiteSangam...
+        {loadError ? (
+          <>
+            <div className="error-banner" style={{ maxWidth: 460 }}>
+              Failed to load SiteSangam state: {loadError}
+            </div>
+            <button type="button" className="primary-btn" onClick={loadInitialState}>
+              Retry
+            </button>
+          </>
+        ) : (
+          'Loading SiteSangam...'
+        )}
       </div>
     );
   }
@@ -902,18 +1298,32 @@ export const App: React.FC = () => {
   return (
     <div className="app-layout">
       <WorkspaceSidebar
+        width={railWidth}
+        isResizing={isResizingRail}
+        onResizeStart={handleRailResizeStart}
+        onResizeReset={handleRailResizeReset}
         workspaces={appState.workspaces}
         sessions={appState.sessions}
         tabs={appState.tabs}
         activeWorkspaceId={activeWorkspace.id}
         vaultUnlocked={vaultStatus.unlocked}
+        closedNotesCount={(appState.closedNotes ?? []).length}
+        errorToast={errorToast}
+        onDismissError={() => setErrorToast(null)}
         onSelectWorkspace={handleSelectWorkspace}
-        onCreateWorkspace={() => openPrompt({ kind: 'new-workspace', initialValue: 'Work' })}
+        onCreateWorkspace={() =>
+          openPrompt({
+            kind: 'new-workspace',
+            initialValue: nextDefaultWorkspaceName(appState.workspaces),
+          })
+        }
         onWorkspaceContextMenu={handleWorkspaceContextMenu}
+        onOpenSessions={() => setSessionsOpen(true)}
         onOpenVault={() => {
           void siteSangamApi.vault.status().then(setVaultStatus);
           setVaultOpen(true);
         }}
+        onOpenClosedNotes={() => setClosedNotesOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -929,177 +1339,154 @@ export const App: React.FC = () => {
           }
           onCloseTab={(id) => handleCloseTab(id)}
           onNewTab={handleNewTab}
+          onReorderTab={handleReorderTab}
           onTabContextMenu={handleTabContextMenu}
         />
 
-        {activeTab && (
+        {activeTab && activeTab.kind === 'web' && (
           <div className="nav-toolbar">
-            {activeTab.kind === 'web' ? (
-              <>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Back"
-                  disabled={!isWebContentActive}
-                  onClick={() => void siteSangamApi.tabGoBack(activeTab.id)}
-                >
-                  <ArrowLeft size={15} strokeWidth={2} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Forward"
-                  disabled={!isWebContentActive}
-                  onClick={() => void siteSangamApi.tabGoForward(activeTab.id)}
-                >
-                  <ArrowRight size={15} strokeWidth={2} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Reload"
-                  disabled={!isWebContentActive}
-                  onClick={() => void siteSangamApi.tabReload(activeTab.id)}
-                >
-                  <RotateCw size={14} strokeWidth={2} />
-                </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Back"
+              disabled={!isWebContentActive}
+              onClick={() => void siteSangamApi.tabGoBack(activeTab.id)}
+            >
+              <ArrowLeft size={15} strokeWidth={2} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Forward"
+              disabled={!isWebContentActive}
+              onClick={() => void siteSangamApi.tabGoForward(activeTab.id)}
+            >
+              <ArrowRight size={15} strokeWidth={2} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Reload"
+              disabled={!isWebContentActive}
+              onClick={() => void siteSangamApi.tabReload(activeTab.id)}
+            >
+              <RotateCw size={14} strokeWidth={2} />
+            </button>
 
-                <form
-                  className="url-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (urlInput.trim()) {
-                      void handleNavigateTab(activeTab.id, urlInput);
-                    }
-                  }}
-                >
-                  {activeTab.url.startsWith('https://') && (
-                    <Lock size={12} style={{ color: 'var(--success)', flexShrink: 0 }} />
-                  )}
-                  <input
-                    ref={urlInputRef}
-                    type="text"
-                    className="url-input"
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder="Enter URL or search DuckDuckGo..."
-                  />
-                </form>
-
-                {!activeTab.url && (
-                  <button
-                    type="button"
-                    className="toolbar-pill-btn"
-                    onClick={() => handleConvertToNote(activeTab.id)}
-                    title="Convert this tab to a Markdown Note"
-                  >
-                    <FileText size={13} strokeWidth={2} />
-                    To Note
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  className="session-chip"
-                  onClick={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const fakeEvent = {
-                      clientX: rect.left,
-                      clientY: rect.bottom + 4,
-                    } as React.MouseEvent;
-                    handleTabContextMenu(fakeEvent, activeTab);
-                  }}
-                  title="Tab Session Profile — click to change or isolate"
-                >
-                  <span
-                    className="session-dot"
-                    style={{ background: activeSession?.color ?? 'var(--accent)' }}
-                  />
-                  <span>{activeSession?.name ?? 'Session'}</span>
-                  {activeTab.sessionIdOverride &&
-                    activeTab.sessionIdOverride !== activeWorkspace.defaultSessionId && (
-                      <span style={{ color: 'var(--accent)', fontSize: 11 }}>(Custom)</span>
-                    )}
-                </button>
-
-                <button
-                  type="button"
-                  className={`toolbar-pill-btn ${activeTab.keepAwake ? 'active' : ''}`}
-                  onClick={() => {
-                    scheduleSave({
-                      ...appState,
-                      tabs: appState.tabs.map((t) =>
-                        t.id === activeTab.id ? { ...t, keepAwake: !t.keepAwake } : t
-                      ),
-                    });
-                  }}
-                  title={
-                    activeTab.keepAwake
-                      ? 'Keep Awake enabled (click to allow auto-hibernation)'
-                      : `Auto-hibernates after ${appState.settings.hibernateMinutes}m in background`
-                  }
-                >
-                  {activeTab.keepAwake ? <Coffee size={13} strokeWidth={2} /> : <Moon size={13} strokeWidth={2} />}
-                  {activeTab.keepAwake ? 'Awake' : `${appState.settings.hibernateMinutes}m`}
-                </button>
-
-                <button
-                  type="button"
-                  className={`toolbar-pill-btn ${vaultStatus.unlocked ? 'active' : ''}`}
-                  onClick={() => {
-                    void siteSangamApi.vault.status().then(setVaultStatus);
-                    setVaultOpen(true);
-                  }}
-                  title="Fill or manage passwords (Ctrl/Cmd+Shift+Y)"
-                >
-                  <Shield size={13} strokeWidth={2} />
-                  Vault
-                </button>
-              </>
-            ) : (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  width: '100%',
+            <form
+              className="url-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (urlInput.trim()) {
+                  void handleNavigateTab(activeTab.id, urlInput);
+                }
+              }}
+            >
+              {activeTab.url.startsWith('https://') && (
+                <Lock size={12} style={{ color: 'var(--success)', flexShrink: 0 }} />
+              )}
+              <input
+                ref={urlInputRef}
+                type="text"
+                className="url-input"
+                value={urlInput}
+                onFocus={() => {
+                  urlFocusedRef.current = true;
                 }}
-              >
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Markdown Note Tab — opens in read-only mode by default
-                </span>
-                <button
-                  type="button"
-                  className="toolbar-pill-btn"
-                  onClick={() => {
-                    void siteSangamApi.vault.status().then(setVaultStatus);
-                    setVaultOpen(true);
-                  }}
-                >
-                  <Shield size={13} strokeWidth={2} />
-                  Vault
-                </button>
-              </div>
-            )}
+                onBlur={() => {
+                  urlFocusedRef.current = false;
+                }}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="Enter URL or search DuckDuckGo..."
+              />
+            </form>
+
+            <button
+              type="button"
+              className="session-chip"
+              onClick={(e) => handleSessionChipMenu(e, activeTab)}
+              title="Tab Session Profile — click to change or isolate"
+            >
+              <span
+                className="session-dot"
+                style={{ background: activeSession?.color ?? 'var(--accent)' }}
+              />
+              <span className="session-chip-label">{activeSession?.name ?? 'Session'}</span>
+              {activeTab.sessionIdOverride &&
+                activeTab.sessionIdOverride !== activeWorkspace.defaultSessionId && (
+                  <span style={{ color: 'var(--accent)', fontSize: 11, flexShrink: 0 }}>
+                    (Custom)
+                  </span>
+                )}
+            </button>
+
+            <button
+              type="button"
+              className={`toolbar-pill-btn ${activeTab.keepAwake ? 'active' : ''}`}
+              onClick={() => {
+                scheduleSave({
+                  ...appState,
+                  tabs: appState.tabs.map((t) =>
+                    t.id === activeTab.id ? { ...t, keepAwake: !t.keepAwake } : t
+                  ),
+                });
+              }}
+              title={
+                activeTab.keepAwake
+                  ? 'Keep Awake enabled (click to allow auto-hibernation)'
+                  : appState.settings.hibernateMinutes > 0
+                    ? `Auto-hibernates after ${appState.settings.hibernateMinutes}m in background`
+                    : 'Auto-hibernation is off (change in Settings)'
+              }
+            >
+              {activeTab.keepAwake ? (
+                <Coffee size={13} strokeWidth={2} />
+              ) : (
+                <Moon size={13} strokeWidth={2} />
+              )}
+              {activeTab.keepAwake
+                ? 'Awake'
+                : appState.settings.hibernateMinutes > 0
+                  ? `${appState.settings.hibernateMinutes}m`
+                  : 'Off'}
+            </button>
+
+            <button
+              type="button"
+              className={`toolbar-pill-btn ${vaultStatus.unlocked ? 'active' : ''}`}
+              onClick={() => {
+                void siteSangamApi.vault.status().then(setVaultStatus);
+                setVaultOpen(true);
+              }}
+              title="Fill or manage passwords (Ctrl/Cmd+Shift+Y)"
+            >
+              <Shield size={13} strokeWidth={2} />
+              Vault
+            </button>
           </div>
         )}
 
         <div className="content-stage" ref={stageRef}>
           {activeTab?.kind === 'note' ? (
             <NoteView
+              key={activeTab.id}
               tabId={activeTab.id}
               title={activeTab.title}
               onRenameTitle={(nextTitle) => {
                 scheduleSave({
                   ...appState,
                   tabs: appState.tabs.map((t) =>
-                    t.id === activeTab.id ? { ...t, title: nextTitle } : t
+                    t.id === activeTab.id
+                      ? { ...t, title: nextTitle, customTitle: true }
+                      : t
                   ),
                 });
               }}
+              onOpenLink={(href) => handleOpenUrlInNewTab(href, activeTab.id)}
             />
           ) : activeTab && !activeTab.url.trim() ? (
             <NewTabView
+              key={activeTab.id}
               workspaceName={activeWorkspace.name}
               session={activeSession}
               onNavigate={(query) => void handleNavigateTab(activeTab.id, query)}
@@ -1141,15 +1528,6 @@ export const App: React.FC = () => {
         </div>
       </main>
 
-      {errorToast && (
-        <div
-          className="error-banner"
-          style={{ position: 'fixed', bottom: 16, right: 16, zIndex: 3000, maxWidth: 420 }}
-        >
-          {errorToast}
-        </div>
-      )}
-
       {ctxMenu && (
         <ContextMenu
           x={ctxMenu.x}
@@ -1188,9 +1566,16 @@ export const App: React.FC = () => {
       {settingsOpen && (
         <SettingsModal
           settings={appState.settings}
+          onUpdateSettings={(settings: AppSettings) => scheduleSave({ ...appState, settings })}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {sessionsOpen && (
+        <SessionsModal
           sessions={appState.sessions}
           workspaces={appState.workspaces}
-          onUpdateSettings={(settings: AppSettings) => scheduleSave({ ...appState, settings })}
+          tabs={appState.tabs}
           onCreateSession={(name, color) => {
             const id = makeId();
             scheduleSave({
@@ -1217,7 +1602,17 @@ export const App: React.FC = () => {
               ),
             });
           }}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => setSessionsOpen(false)}
+        />
+      )}
+
+      {closedNotesOpen && (
+        <ClosedNotesModal
+          closedNotes={appState.closedNotes ?? []}
+          onRestore={handleRestoreClosedNote}
+          onDeletePermanent={handleDeleteClosedNote}
+          onClearAll={handleClearClosedNotes}
+          onClose={() => setClosedNotesOpen(false)}
         />
       )}
 
@@ -1233,8 +1628,13 @@ export const App: React.FC = () => {
       )}
 
       {promptModal && (
-        <div className="modal-backdrop" onClick={() => setPromptModal(null)}>
-          <div className="modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPromptModal(null);
+          }}
+        >
+          <div className="modal-card" style={{ maxWidth: 420 }}>
             <div className="modal-header">
               <span>
                 {promptModal.kind === 'new-workspace'
@@ -1243,17 +1643,34 @@ export const App: React.FC = () => {
                     ? 'Rename Workspace'
                     : promptModal.kind === 'rename-tab'
                       ? 'Rename Tab'
-                      : 'New Isolated Session'}
+                      : promptModal.kind === 'edit-tab-url'
+                        ? 'Edit Tab URL'
+                        : 'New Isolated Session'}
               </span>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close"
+                onClick={() => setPromptModal(null)}
+              >
+                <X size={16} />
+              </button>
             </div>
             <form className="modal-body" onSubmit={submitPrompt}>
               <input
                 type="text"
                 className="text-input"
                 value={promptValue}
-                onChange={(e) => setPromptValue(e.target.value)}
+                placeholder={
+                  promptModal.kind === 'edit-tab-url' ? 'https://example.com' : undefined
+                }
+                onChange={(e) => {
+                  setPromptValue(e.target.value);
+                  if (promptError) setPromptError(null);
+                }}
                 autoFocus
               />
+              {promptError && <div className="error-banner">{promptError}</div>}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button
                   type="button"

@@ -199,13 +199,15 @@ async fn vault_fill_login(
 }
 
 fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
+        let _ = win.set_always_on_top(false);
+        let _ = win.set_focus();
+    }
     if let Some(st) = app.try_state::<RuntimeState>() {
         st.browser.set_window_visible(true);
-    }
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
     }
     let _ = app.emit("window-restored", ());
 }
@@ -261,15 +263,19 @@ fn setup_tray(app: &AppHandle) -> Result<(), String> {
             }
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = event
-            {
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
                 show_main_window(tray.app_handle());
             }
+            _ => {}
         });
 
     if let Some(icon) = app.default_window_icon() {
@@ -287,6 +293,9 @@ pub fn run() {
     let is_quitting_setup = Arc::clone(&is_quitting);
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(vault_manager)

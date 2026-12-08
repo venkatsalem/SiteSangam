@@ -31,8 +31,19 @@ export interface TabItem {
   sessionIdOverride: string | null;
   icon: IconSpec | null;
   keepAwake: boolean;
+  customTitle?: boolean;
   hibernated: boolean;
   faviconUrl?: string | null;
+}
+
+export interface ClosedNote {
+  id: string;
+  title: string;
+  workspaceId: string;
+  workspaceName: string;
+  icon: IconSpec | null;
+  closedAtMs: number;
+  preview: string;
 }
 
 export interface AppSettings {
@@ -47,6 +58,7 @@ export interface AppStatePayload {
   sessions: SessionProfile[];
   tabs: TabItem[];
   settings: AppSettings;
+  closedNotes?: ClosedNote[];
 }
 
 export interface ContentBounds {

@@ -16,6 +16,7 @@ const EMOJI_PRESETS = [
   '🌐', '💼', '🚀', '⚡', '🔒', '🛠️', '📦', '🧪',
   '📝', '📚', '🧠', '💬', '📊', '🖥️', '☁️', '🔥',
   '🤖', '🎵', '🛒', '💳', '📌', '🌟', '🏠', '🧩',
+  '💵', '💰', '🏦', '📈', '🏢', '📋', '🧾', '🎯',
 ];
 
 const ICON_COLOR_SWATCHES = [
@@ -60,11 +61,16 @@ export const IconPickerModal: React.FC<IconPickerModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="modal-card" style={{ maxWidth: 540 }}>
         <div className="modal-header">
           <span>{title}</span>
-          <button type="button" className="icon-btn" onClick={onClose}>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
@@ -116,34 +122,41 @@ export const IconPickerModal: React.FC<IconPickerModalProps> = ({
 
           <div className="field-group">
             <span className="field-label">Crisp Vector Icons</span>
-            <div className="icon-grid">
-              {filteredLucideNames.map((name) => {
-                const Comp = LUCIDE_ICON_MAP[name];
-                const selected = currentIcon?.kind === 'lucide' && currentIcon.value === name;
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    className={`icon-choice ${selected ? 'selected' : ''}`}
-                    title={name}
-                    onClick={() => {
-                      onSelect({
-                        kind: 'lucide',
-                        value: name,
-                        color: selectedColor || undefined,
-                      });
-                      onClose();
-                    }}
-                  >
-                    <Comp
-                      size={18}
-                      strokeWidth={1.9}
-                      style={{ color: selectedColor || undefined }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
+            {filteredLucideNames.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '10px 4px' }}>
+                No matching icons.
+              </div>
+            ) : (
+              <div className="icon-grid">
+                {filteredLucideNames.map((name) => {
+                  const Comp = LUCIDE_ICON_MAP[name];
+                  const selected = currentIcon?.kind === 'lucide' && currentIcon.value === name;
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      className={`icon-choice ${selected ? 'selected' : ''}`}
+                      title={name}
+                      aria-label={name}
+                      onClick={() => {
+                        onSelect({
+                          kind: 'lucide',
+                          value: name,
+                          color: selectedColor || undefined,
+                        });
+                        onClose();
+                      }}
+                    >
+                      <Comp
+                        size={18}
+                        strokeWidth={1.9}
+                        style={{ color: selectedColor || undefined }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="field-group">
@@ -156,6 +169,7 @@ export const IconPickerModal: React.FC<IconPickerModalProps> = ({
                     key={emoji}
                     type="button"
                     className={`icon-choice ${selected ? 'selected' : ''}`}
+                    aria-label={`Select emoji ${emoji}`}
                     onClick={() => {
                       onSelect({ kind: 'emoji', value: emoji });
                       onClose();

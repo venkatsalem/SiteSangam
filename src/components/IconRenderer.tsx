@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  Award,
+  BadgeDollarSign,
+  Banknote,
   BarChart3,
   Bell,
   Bookmark,
@@ -9,16 +12,25 @@ import {
   Box,
   Briefcase,
   Bug,
+  Building2,
+  Calculator,
   Calendar,
+  CheckSquare,
+  ClipboardList,
+  Clock,
   Cloud,
   Code2,
+  Coins,
   Compass,
   Cpu,
   CreditCard,
   Database,
+  DollarSign,
   FileCode2,
+  FileSpreadsheet,
   FileText,
   Flame,
+  Folder,
   FolderGit2,
   Gamepad2,
   Globe,
@@ -27,12 +39,17 @@ import {
   Home,
   Inbox,
   KeyRound,
+  Landmark,
   Layers,
   LayoutDashboard,
   Lock,
   Mail,
   MessageSquare,
   Music,
+  Percent,
+  PiggyBank,
+  Presentation,
+  Receipt,
   Rocket,
   Server,
   Settings,
@@ -40,18 +57,64 @@ import {
   ShoppingBag,
   Sparkles,
   Star,
+  Target,
   Terminal,
+  TrendingUp,
+  Users,
   Video,
+  Wallet,
   Wrench,
-  type LucideIcon,
 } from 'lucide-react';
 import type { IconSpec } from '../../shared/types';
 import { siteSangamApi } from '../lib/siteSangamApi';
 
-export const LUCIDE_ICON_MAP: Record<string, LucideIcon> = {
+export type IconComponent = React.ComponentType<{
+  size?: number;
+  strokeWidth?: number;
+  style?: React.CSSProperties;
+}>;
+
+const Jira: IconComponent = ({ size = 16, style }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    style={style}
+    aria-hidden="true"
+  >
+    <path d="M10.2 2H22v11.8L18.8 17V5.2H7L10.2 2Z" opacity={0.55} />
+    <path d="M7 6.2h10.8V17l-3.2 3.2V9.4H3.8L7 6.2Z" opacity={0.78} />
+    <path d="M5.2 10.4h8.4v8.4L10.4 22v-8.4H2l3.2-3.2Z" />
+  </svg>
+);
+
+export const LUCIDE_ICON_MAP: Record<string, IconComponent> = {
   Globe,
   Layers,
   Briefcase,
+  Building2,
+  DollarSign,
+  BadgeDollarSign,
+  Banknote,
+  Coins,
+  Wallet,
+  PiggyBank,
+  Landmark,
+  CreditCard,
+  Receipt,
+  TrendingUp,
+  Calculator,
+  Percent,
+  ClipboardList,
+  FileSpreadsheet,
+  Presentation,
+  Target,
+  Award,
+  Clock,
+  Folder,
+  Users,
+  CheckSquare,
   Code2,
   Terminal,
   Database,
@@ -81,10 +144,10 @@ export const LUCIDE_ICON_MAP: Record<string, LucideIcon> = {
   Heart,
   Home,
   Bookmark,
+  Jira,
   Bell,
   Bug,
   Box,
-  CreditCard,
   ShoppingBag,
   Music,
   Video,
