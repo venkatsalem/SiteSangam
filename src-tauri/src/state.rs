@@ -103,6 +103,7 @@ pub fn default_app_state() -> AppStatePayload {
             custom_title: false,
             hibernated: false,
             favicon_url: None,
+            theme: Default::default(),
         }],
         settings: AppSettings::default(),
         closed_notes: Vec::new(),

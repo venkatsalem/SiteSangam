@@ -5,6 +5,7 @@ mod adblock_macos;
 mod adblock_windows;
 mod memory;
 mod state;
+mod tab_theme;
 mod types;
 mod vault;
 mod webview_manager;

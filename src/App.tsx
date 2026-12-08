@@ -287,6 +287,7 @@ export const App: React.FC = () => {
           title: defaultTitleFromUrl(url),
           pinned: false,
           sessionIdOverride: sourceTab?.sessionIdOverride ?? null,
+          theme: sourceTab?.theme,
           icon: null,
           keepAwake: false,
           customTitle: false,
@@ -1128,6 +1129,20 @@ export const App: React.FC = () => {
                 ]
               : []),
           ]
+        : []),
+      ...(tab.kind === 'web'
+        ? (['system', 'light', 'dark'] as const).map((theme, idx) => ({
+            id: `tab-theme-${theme}`,
+            label: { system: 'System', light: 'Light', dark: 'Dark' }[theme],
+            checked: (tab.theme ?? 'system') === theme,
+            separatorBefore: idx === 0,
+            sectionTitle: idx === 0 ? 'Website Theme' : undefined,
+            onSelect: () =>
+              scheduleSave({
+                ...appState,
+                tabs: appState.tabs.map((t) => (t.id === tab.id ? { ...t, theme } : t)),
+              }),
+          }))
         : []),
       {
         id: 'tab-sess-default',

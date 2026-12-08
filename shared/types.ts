@@ -34,6 +34,8 @@ export interface TabItem {
   customTitle?: boolean;
   hibernated: boolean;
   faviconUrl?: string | null;
+  /** Light or dark preference reported to the website in this tab. */
+  theme?: ThemePreference;
 }
 
 export interface ClosedNote {

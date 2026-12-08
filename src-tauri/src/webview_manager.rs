@@ -18,9 +18,10 @@ use crate::adblock_windows;
 use crate::memory;
 
 use crate::state::{load_persisted_state, save_persisted_state};
+use crate::tab_theme;
 use crate::types::{
     AppStatePayload, ContentBounds, MemoryUsage, OpenUrlInNewTabEvent, SessionMemory, TabKind,
-    TabNavigatedEvent, TabTitleChangedEvent,
+    TabNavigatedEvent, TabTitleChangedEvent, ThemePreference,
 };
 
 const HIBERNATE_CHECK_INTERVAL_SECS: u64 = 15;
@@ -38,6 +39,8 @@ struct LiveTabView {
     url: String,
     webview: Webview,
     last_active_at: Instant,
+    /// The theme override currently applied to the view.
+    theme: ThemePreference,
 }
 
 struct BrowserRuntimeInner {
@@ -291,6 +294,7 @@ impl BrowserManager {
 
     pub fn save_state(self: &Arc<Self>, mut next_state: AppStatePayload) -> Result<(), String> {
         let mut stale_views: Vec<Webview> = Vec::new();
+        let mut theme_changes: Vec<(Webview, ThemePreference)> = Vec::new();
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let mut valid_ids = HashSet::new();
@@ -333,11 +337,23 @@ impl BrowserManager {
                 }
             }
 
+            for tab in &next_state.tabs {
+                if let Some(lv) = guard.live_views.get_mut(&tab.id) {
+                    if lv.theme != tab.theme {
+                        lv.theme = tab.theme;
+                        theme_changes.push((lv.webview.clone(), tab.theme));
+                    }
+                }
+            }
+
             guard.app_state = next_state.clone();
         }
 
         for wv in stale_views {
             let _ = wv.close();
+        }
+        for (wv, theme) in theme_changes {
+            tab_theme::apply(&wv, theme);
         }
         if self.ad_blocker.configure(
             next_state.settings.block_ads,
@@ -1039,21 +1055,28 @@ impl BrowserManager {
             let _ = webview.show();
         }
 
-        {
+        let theme = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut theme = ThemePreference::System;
+            if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.url = url_str.to_owned();
+                tab.hibernated = false;
+                theme = tab.theme;
+            }
             guard.live_views.insert(
                 tab_id.to_owned(),
                 LiveTabView {
                     session_id: session_id.to_owned(),
                     url: url_str.to_owned(),
-                    webview,
+                    webview: webview.clone(),
                     last_active_at: Instant::now(),
+                    theme,
                 },
             );
-            if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
-                tab.url = url_str.to_owned();
-                tab.hibernated = false;
-            }
+            theme
+        };
+        if theme != ThemePreference::System {
+            tab_theme::apply(&webview, theme);
         }
         Ok(())
     }

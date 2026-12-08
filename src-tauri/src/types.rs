@@ -66,6 +66,9 @@ pub struct TabItem {
     pub hibernated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favicon_url: Option<String>,
+    /// Light or dark preference reported to the website in this tab.
+    #[serde(default)]
+    pub theme: ThemePreference,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
