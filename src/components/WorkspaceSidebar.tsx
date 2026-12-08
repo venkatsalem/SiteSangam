@@ -2,6 +2,7 @@ import React from 'react';
 import { ArchiveRestore, Crosshair, Fingerprint, Plus, Settings, Shield, X } from 'lucide-react';
 import type { SessionProfile, TabItem, Workspace } from '../../shared/types';
 import { IconRenderer } from './IconRenderer';
+import { MemoryReadout } from './MemoryUsage';
 
 interface WorkspaceSidebarProps {
   width: number;
@@ -23,6 +24,7 @@ interface WorkspaceSidebarProps {
   onOpenVault: () => void;
   onOpenClosedNotes: () => void;
   onOpenSettings: () => void;
+  onOpenMemory: () => void;
 }
 
 export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
@@ -45,6 +47,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
   onOpenVault,
   onOpenClosedNotes,
   onOpenSettings,
+  onOpenMemory,
 }) => {
   const sessionMap = new Map(sessions.map((s) => [s.id, s]));
   const isIconOnly = width <= 92;
@@ -133,6 +136,8 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           )}
         </div>
       )}
+
+      <MemoryReadout onOpen={onOpenMemory} />
 
       <div className="workspace-rail-footer">
         <button

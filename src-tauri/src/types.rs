@@ -123,6 +123,24 @@ pub struct AppStatePayload {
     pub closed_notes: Vec<ClosedNote>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMemory {
+    pub session_id: String,
+    pub bytes: u64,
+    pub process_count: u32,
+    pub awake_tabs: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryUsage {
+    pub total_bytes: u64,
+    pub app_bytes: u64,
+    pub process_count: u32,
+    pub sessions: Vec<SessionMemory>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentBounds {

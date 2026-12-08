@@ -10,10 +10,12 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, W
 use url::Url;
 use uuid::Uuid;
 
+use crate::memory;
+
 use crate::state::{load_persisted_state, save_persisted_state};
 use crate::types::{
-    AppStatePayload, ContentBounds, OpenUrlInNewTabEvent, TabKind, TabNavigatedEvent,
-    TabTitleChangedEvent,
+    AppStatePayload, ContentBounds, MemoryUsage, OpenUrlInNewTabEvent, SessionMemory, TabKind,
+    TabNavigatedEvent, TabTitleChangedEvent,
 };
 
 const HIBERNATE_CHECK_INTERVAL_SECS: u64 = 15;
@@ -267,6 +269,46 @@ impl BrowserManager {
             let _ = wv.close();
         }
         save_persisted_state(&self.app_data_dir, &next_state)
+    }
+
+    /// Memory used right now, split by session. `None` where the platform cannot report it.
+    pub fn memory_usage(&self) -> Option<MemoryUsage> {
+        let sample = memory::sample(std::process::id())?;
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+
+        let mut sessions: Vec<SessionMemory> = sample
+            .sessions
+            .into_iter()
+            .map(|(folder, usage)| {
+                let session_id = guard
+                    .app_state
+                    .sessions
+                    .iter()
+                    .find(|s| sanitize_id(&s.id) == folder)
+                    .map(|s| s.id.clone())
+                    .unwrap_or(folder);
+                let awake_tabs = guard
+                    .live_views
+                    .values()
+                    .filter(|lv| lv.session_id == session_id)
+                    .count() as u32;
+                SessionMemory {
+                    session_id,
+                    bytes: usage.bytes,
+                    process_count: usage.processes,
+                    awake_tabs,
+                }
+            })
+            .collect();
+        sessions.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+
+        Some(MemoryUsage {
+            total_bytes: sample.app.bytes + sessions.iter().map(|s| s.bytes).sum::<u64>(),
+            app_bytes: sample.app.bytes,
+            process_count: sample.app.processes
+                + sessions.iter().map(|s| s.process_count).sum::<u32>(),
+            sessions,
+        })
     }
 
     fn spawn_hibernation_loop(mgr: &Arc<Self>) {

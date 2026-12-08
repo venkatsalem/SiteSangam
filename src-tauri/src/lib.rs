@@ -1,3 +1,4 @@
+mod memory;
 mod state;
 mod types;
 mod vault;
@@ -15,7 +16,7 @@ use crate::state::{
     delete_note_file, import_custom_icon, read_custom_icon_data_url, read_note_file,
     resolve_app_data_dir, write_note_file,
 };
-use crate::types::{AppStatePayload, ContentBounds};
+use crate::types::{AppStatePayload, ContentBounds, MemoryUsage};
 use crate::vault::VaultManager;
 use crate::webview_manager::BrowserManager;
 
@@ -129,6 +130,11 @@ async fn hibernate_tab(state: State<'_, RuntimeState>, tab_id: String) -> Result
 #[tauri::command]
 async fn hibernate_all_inactive(state: State<'_, RuntimeState>) -> Result<Vec<String>, String> {
     Ok(state.browser.hibernate_all_inactive())
+}
+
+#[tauri::command]
+async fn get_memory_usage(state: State<'_, RuntimeState>) -> Result<Option<MemoryUsage>, String> {
+    Ok(state.browser.memory_usage())
 }
 
 #[tauri::command]
@@ -372,6 +378,7 @@ pub fn run() {
             tab_set_zoom,
             hibernate_tab,
             hibernate_all_inactive,
+            get_memory_usage,
             read_note,
             write_note,
             delete_note,

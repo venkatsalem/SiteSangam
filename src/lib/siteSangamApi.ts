@@ -5,6 +5,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import type {
   AppStatePayload,
   ContentBounds,
+  MemoryUsage,
   OpenUrlInNewTabEvent,
   TabNavigatedEvent,
   TabTitleChangedEvent,
@@ -111,6 +112,8 @@ export const siteSangamApi = {
     invoke<void>('tab_set_zoom', { tabId, factor }),
   hibernateTab: (tabId: string) => invoke<void>('hibernate_tab', { tabId }),
   hibernateAllInactive: () => invoke<string[]>('hibernate_all_inactive'),
+
+  getMemoryUsage: () => invoke<MemoryUsage | null>('get_memory_usage'),
 
   readNote: (tabId: string) => invoke<string>('read_note', { tabId }),
   writeNote: (tabId: string, content: string) => invoke<void>('write_note', { tabId, content }),

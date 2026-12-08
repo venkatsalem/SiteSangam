@@ -215,6 +215,46 @@ button:disabled {
   background: var(--bg-elevated);
 }
 
+.rail-memory {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rail-memory:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.rail-memory-value {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-rail.compact .rail-memory-label {
+  display: none;
+}
+
+.workspace-rail.icon-only .rail-memory {
+  justify-content: center;
+  padding: 7px 2px;
+  font-size: 10px;
+}
+
+.workspace-rail.icon-only .rail-memory svg {
+  display: none;
+}
+
+.workspace-rail.icon-only .rail-memory-value {
+  margin-left: 0;
+}
+
 .workspace-rail-footer {
   padding: 8px;
   border-top: 1px solid var(--border-subtle);
@@ -961,4 +1001,60 @@ button:disabled {
   color: var(--danger);
   font-size: 12.5px;
   user-select: text;
+}
+
+/* Memory Usage */
+.memory-total {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.memory-total strong {
+  font-size: 22px;
+  color: var(--text-primary);
+}
+
+.memory-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.memory-row-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.memory-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memory-row-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.memory-bar div {
+  height: 100%;
+  background: var(--accent);
+}
+
+.memory-row-detail,
+.memory-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
 }

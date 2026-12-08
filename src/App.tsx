@@ -23,6 +23,7 @@ import type {
 import { ClosedNotesModal } from './components/ClosedNotesModal';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { IconPickerModal } from './components/IconPickerModal';
+import { MemoryModal } from './components/MemoryUsage';
 import { NewTabView } from './components/NewTabView';
 import { NoteView } from './components/NoteView';
 import { SessionsModal } from './components/SessionsModal';
@@ -124,6 +125,7 @@ export const App: React.FC = () => {
   const [vaultOpen, setVaultOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [closedNotesOpen, setClosedNotesOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [iconTarget, setIconTarget] = useState<IconTarget>(null);
   const [promptModal, setPromptModal] = useState<PromptModalState>(null);
@@ -501,6 +503,7 @@ export const App: React.FC = () => {
     vaultOpen ||
     sessionsOpen ||
     closedNotesOpen ||
+    memoryOpen ||
     settingsOpen ||
     iconTarget !== null ||
     promptModal !== null ||
@@ -1215,6 +1218,10 @@ export const App: React.FC = () => {
           setIconTarget(null);
           return;
         }
+        if (memoryOpen) {
+          setMemoryOpen(false);
+          return;
+        }
         if (closedNotesOpen) {
           setClosedNotesOpen(false);
           return;
@@ -1259,6 +1266,7 @@ export const App: React.FC = () => {
     handleCloseTab,
     handleNewTab,
     iconTarget,
+    memoryOpen,
     promptModal,
     sessionsOpen,
     settingsOpen,
@@ -1319,6 +1327,7 @@ export const App: React.FC = () => {
         }
         onWorkspaceContextMenu={handleWorkspaceContextMenu}
         onOpenSessions={() => setSessionsOpen(true)}
+        onOpenMemory={() => setMemoryOpen(true)}
         onOpenVault={() => {
           void siteSangamApi.vault.status().then(setVaultStatus);
           setVaultOpen(true);
@@ -1569,6 +1578,10 @@ export const App: React.FC = () => {
           onUpdateSettings={(settings: AppSettings) => scheduleSave({ ...appState, settings })}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+
+      {memoryOpen && (
+        <MemoryModal sessions={appState.sessions} onClose={() => setMemoryOpen(false)} />
       )}
 
       {sessionsOpen && (

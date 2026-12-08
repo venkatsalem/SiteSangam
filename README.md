@@ -9,6 +9,7 @@ Lightweight cross-platform **multi-workspace, multi-session browser manager** po
 - **Tab Pinning & Custom Icons:** Pin tabs per workspace (`pinned` tabs appear first) and customize any workspace or tab icon (Lucide icons, Emoji, uploaded PNG/SVG/JPG/WEBP, or site favicon).
 - **2-Minute Auto-Hibernation:** Inactive background tabs (including pinned tabs unless marked **Awake**) automatically hibernate after **2 minutes** (configurable in Settings), closing their native WebView to reclaim RAM and CPU while keeping session state intact.
 - **Markdown Notes Tabs:** Convert any new tab into a persistent Markdown note (`notes/<tab-id>.md`). Re-opening or switching back to a note always opens in **Read-Only** rendered Markdown until you click **Edit**.
+- **Memory Readout (Windows):** The sidebar shows the app's private memory, including its WebView2 processes; click it for a per-session breakdown.
 - **System Tray:** Closing the window hides it to the system tray (configurable in Settings); click the tray icon or menu to restore, hibernate inactive tabs, lock the vault, or quit.
 - **Built-In Encrypted Vault:** Set a master password (minimum 6 characters) to store domain-matched logins encrypted locally with `scrypt` (`N=131072, r=8, p=1`) + `AES-256-GCM`, 1-click **Fill Page** / copy with 30-second clipboard clear, and 5-minute idle lock.
 

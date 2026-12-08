@@ -61,6 +61,20 @@ export interface AppStatePayload {
   closedNotes?: ClosedNote[];
 }
 
+export interface SessionMemory {
+  sessionId: string;
+  bytes: number;
+  processCount: number;
+  awakeTabs: number;
+}
+
+export interface MemoryUsage {
+  totalBytes: number;
+  appBytes: number;
+  processCount: number;
+  sessions: SessionMemory[];
+}
+
 export interface ContentBounds {
   x: number;
   y: number;
