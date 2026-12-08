@@ -1,3 +1,8 @@
+mod adblock;
+#[cfg(target_os = "macos")]
+mod adblock_macos;
+#[cfg(windows)]
+mod adblock_windows;
 mod memory;
 mod state;
 mod types;

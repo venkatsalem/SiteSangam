@@ -114,6 +114,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
             <span>Hide window to system tray when closed (re-open from tray icon)</span>
           </label>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={settings.blockAds}
+              onChange={(e) => onUpdateSettings({ ...settings, blockAds: e.target.checked })}
+            />
+            <span>Block ads and trackers (EasyList and EasyPrivacy)</span>
+          </label>
         </div>
       </div>
     </div>

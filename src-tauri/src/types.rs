@@ -77,6 +77,11 @@ pub struct AppSettings {
     pub hibernate_minutes: u64,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    #[serde(default = "default_block_ads")]
+    pub block_ads: bool,
+    /// Host names where ads are not blocked.
+    #[serde(default)]
+    pub ad_allowed_sites: Vec<String>,
 }
 
 fn default_hibernate_minutes() -> u64 {
@@ -87,12 +92,18 @@ fn default_close_to_tray() -> bool {
     true
 }
 
+fn default_block_ads() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemePreference::System,
             hibernate_minutes: 2,
             close_to_tray: true,
+            block_ads: true,
+            ad_allowed_sites: Vec::new(),
         }
     }
 }

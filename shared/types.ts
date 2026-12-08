@@ -50,6 +50,9 @@ export interface AppSettings {
   theme: ThemePreference;
   hibernateMinutes: number;
   closeToTray: boolean;
+  blockAds: boolean;
+  /** Host names where ads are not blocked. */
+  adAllowedSites: string[];
 }
 
 export interface AppStatePayload {

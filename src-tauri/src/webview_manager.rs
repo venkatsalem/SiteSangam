@@ -10,6 +10,11 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, W
 use url::Url;
 use uuid::Uuid;
 
+use crate::adblock::AdBlocker;
+#[cfg(target_os = "macos")]
+use crate::adblock_macos;
+#[cfg(windows)]
+use crate::adblock_windows;
 use crate::memory;
 
 use crate::state::{load_persisted_state, save_persisted_state};
@@ -51,11 +56,17 @@ pub struct BrowserManager {
     app_data_dir: PathBuf,
     app_handle: Arc<Mutex<Option<AppHandle>>>,
     shutdown: Arc<AtomicBool>,
+    ad_blocker: Arc<AdBlocker>,
 }
 
 impl BrowserManager {
     pub fn new(app_data_dir: PathBuf) -> Arc<Self> {
         let app_state = load_persisted_state(&app_data_dir);
+        let ad_blocker = Arc::new(AdBlocker::default());
+        ad_blocker.configure(
+            app_state.settings.block_ads,
+            &app_state.settings.ad_allowed_sites,
+        );
         let mgr = Arc::new(Self {
             inner: Arc::new(Mutex::new(BrowserRuntimeInner {
                 app_state,
@@ -78,15 +89,66 @@ impl BrowserManager {
             app_data_dir,
             app_handle: Arc::new(Mutex::new(None)),
             shutdown: Arc::new(AtomicBool::new(false)),
+            ad_blocker,
         });
 
         Self::spawn_hibernation_loop(&mgr);
         mgr
     }
 
-    pub fn attach_app_handle(&self, app: AppHandle) {
+    pub fn attach_app_handle(self: &Arc<Self>, app: AppHandle) {
         if let Ok(mut guard) = self.app_handle.lock() {
             *guard = Some(app);
+        }
+        let mgr = Arc::clone(self);
+        self.ad_blocker
+            .start(self.app_data_dir.join("adblock"), move || {
+                mgr.apply_ad_rules(false)
+            });
+    }
+
+    /// Windows asks the blocker about every request, so new settings already apply there and
+    /// only the visible page may need reloading.
+    #[cfg(not(target_os = "macos"))]
+    fn apply_ad_rules(self: &Arc<Self>, reload: bool) {
+        if reload {
+            self.reload_active_tab();
+        }
+    }
+
+    /// macOS needs the rules compiled again and handed to each live view.
+    #[cfg(target_os = "macos")]
+    fn apply_ad_rules(self: &Arc<Self>, reload: bool) {
+        let Some(app) = self.app_handle.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        let mgr = Arc::clone(self);
+        thread::spawn(move || {
+            let rules = mgr.ad_blocker.content_rules(&mgr.app_data_dir.join("adblock"));
+            let _ = app.run_on_main_thread(move || {
+                adblock_macos::set_rules(rules, move || {
+                    let views: Vec<Webview> = {
+                        let guard = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.live_views.values().map(|lv| lv.webview.clone()).collect()
+                    };
+                    for view in views {
+                        let _ = view.with_webview(|platform| adblock_macos::attach(&platform));
+                    }
+                    if reload {
+                        mgr.reload_active_tab();
+                    }
+                });
+            });
+        });
+    }
+
+    fn reload_active_tab(&self) {
+        let active = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active_web_tab_id.clone()
+        };
+        if let Some(tab_id) = active {
+            self.tab_reload(&tab_id);
         }
     }
 
@@ -227,7 +289,7 @@ impl BrowserManager {
             .or_else(|| compute_physical_rect(inner.width, inner.height, bounds))
     }
 
-    pub fn save_state(&self, mut next_state: AppStatePayload) -> Result<(), String> {
+    pub fn save_state(self: &Arc<Self>, mut next_state: AppStatePayload) -> Result<(), String> {
         let mut stale_views: Vec<Webview> = Vec::new();
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -276,6 +338,12 @@ impl BrowserManager {
 
         for wv in stale_views {
             let _ = wv.close();
+        }
+        if self.ad_blocker.configure(
+            next_state.settings.block_ads,
+            &next_state.settings.ad_allowed_sites,
+        ) {
+            self.apply_ad_rules(true);
         }
         save_persisted_state(&self.app_data_dir, &next_state)
     }
@@ -951,6 +1019,19 @@ impl BrowserManager {
         let webview = main_win
             .add_child(builder, pos, size)
             .map_err(|e| format!("Failed to create browser view: {}", e))?;
+
+        #[cfg(windows)]
+        {
+            let blocker = Arc::clone(&self.ad_blocker);
+            let initial_url = url_str.to_owned();
+            let _ = webview.with_webview(move |platform| {
+                adblock_windows::attach(&platform, blocker, initial_url)
+            });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = webview.with_webview(|platform| adblock_macos::attach(&platform));
+        }
 
         if !should_show {
             let _ = webview.hide();

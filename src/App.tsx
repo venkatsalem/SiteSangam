@@ -7,6 +7,8 @@ import {
   Moon,
   RotateCw,
   Shield,
+  ShieldCheck,
+  ShieldOff,
   X,
   Zap,
 } from 'lucide-react';
@@ -43,6 +45,20 @@ function defaultTitleFromUrl(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** The site name an ad-blocking exception is stored under; empty for non-web addresses. */
+function siteHost(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol.startsWith('http') ? parsed.hostname.replace(/^www\./, '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function hostCovers(site: string, host: string): boolean {
+  return host === site || host.endsWith(`.${site}`);
 }
 
 function normalizeClientUrl(raw: string): string {
@@ -1304,6 +1320,21 @@ export const App: React.FC = () => {
     );
   }
 
+  const activeHost = siteHost(activeTab?.url ?? '');
+  const adsAllowedHere = appState.settings.adAllowedSites.some((s) => hostCovers(s, activeHost));
+  const toggleAdsForSite = () => {
+    const sites = appState.settings.adAllowedSites;
+    scheduleSave({
+      ...appState,
+      settings: {
+        ...appState.settings,
+        adAllowedSites: adsAllowedHere
+          ? sites.filter((s) => !hostCovers(s, activeHost))
+          : [...sites, activeHost],
+      },
+    });
+  };
+
   return (
     <div className="app-layout">
       <WorkspaceSidebar
@@ -1460,6 +1491,27 @@ export const App: React.FC = () => {
                   ? `${appState.settings.hibernateMinutes}m`
                   : 'Off'}
             </button>
+
+            {appState.settings.blockAds && activeHost && (
+              <button
+                type="button"
+                className={`toolbar-pill-btn ${adsAllowedHere ? '' : 'active'}`}
+                aria-pressed={!adsAllowedHere}
+                onClick={toggleAdsForSite}
+                title={
+                  adsAllowedHere
+                    ? `Ads are allowed on ${activeHost} (click to block them)`
+                    : `Blocking ads on ${activeHost} (click if the site misbehaves)`
+                }
+              >
+                {adsAllowedHere ? (
+                  <ShieldOff size={13} strokeWidth={2} />
+                ) : (
+                  <ShieldCheck size={13} strokeWidth={2} />
+                )}
+                Ads
+              </button>
+            )}
 
             <button
               type="button"
