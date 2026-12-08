@@ -244,8 +244,20 @@ export const App: React.FC = () => {
       setWakeCounter((c) => c + 1);
     });
 
+    let restoreRafId: number | null = null;
+    let restoreTimerId: number | null = null;
     const unsubRestored = siteSangamApi.onWindowRestored(() => {
       pushStageBounds();
+      if (restoreRafId !== null) window.cancelAnimationFrame(restoreRafId);
+      if (restoreTimerId !== null) window.clearTimeout(restoreTimerId);
+      restoreRafId = window.requestAnimationFrame(() => {
+        restoreRafId = null;
+        pushStageBounds();
+      });
+      restoreTimerId = window.setTimeout(() => {
+        restoreTimerId = null;
+        pushStageBounds();
+      }, 120);
       setWakeCounter((c) => c + 1);
     });
 
@@ -254,6 +266,8 @@ export const App: React.FC = () => {
     });
 
     return () => {
+      if (restoreRafId !== null) window.cancelAnimationFrame(restoreRafId);
+      if (restoreTimerId !== null) window.clearTimeout(restoreTimerId);
       unsubNav();
       unsubTitle();
       unsubHib();
@@ -309,13 +323,30 @@ export const App: React.FC = () => {
     const el = stageRef.current;
     if (!el) return;
 
+    let rafId: number | null = null;
+    let settleTimerId: number | null = null;
+    const scheduleStageBoundsSync = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (settleTimerId !== null) window.clearTimeout(settleTimerId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        pushStageBounds();
+      });
+      settleTimerId = window.setTimeout(() => {
+        settleTimerId = null;
+        pushStageBounds();
+      }, 120);
+    };
+
     pushStageBounds();
-    const ro = new ResizeObserver(pushStageBounds);
+    const ro = new ResizeObserver(scheduleStageBoundsSync);
     ro.observe(el);
-    window.addEventListener('resize', pushStageBounds);
+    window.addEventListener('resize', scheduleStageBoundsSync);
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (settleTimerId !== null) window.clearTimeout(settleTimerId);
       ro.disconnect();
-      window.removeEventListener('resize', pushStageBounds);
+      window.removeEventListener('resize', scheduleStageBoundsSync);
     };
   }, [appState !== null, activeTab?.kind, pushStageBounds]);
 

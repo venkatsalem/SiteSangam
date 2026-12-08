@@ -321,12 +321,13 @@ pub fn run() {
                     }
                 }
             }
-            WindowEvent::Resized(_) => {
+            WindowEvent::Resized(size) => {
                 if window.label() == "main" {
                     let app = window.app_handle();
                     let minimized = window.is_minimized().unwrap_or(false);
                     if let Some(st) = app.try_state::<RuntimeState>() {
-                        st.browser.set_window_visible(!minimized);
+                        st.browser
+                            .on_window_resized(size.width, size.height, minimized);
                     }
                     if minimized {
                         if let Some(vm) = app.try_state::<VaultManager>() {
@@ -337,7 +338,11 @@ pub fn run() {
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 if window.label() == "main" {
-                    let _ = window.app_handle().emit("window-restored", ());
+                    let app = window.app_handle();
+                    if let Some(st) = app.try_state::<RuntimeState>() {
+                        st.browser.invalidate_physical_insets();
+                    }
+                    let _ = app.emit("window-restored", ());
                 }
             }
             _ => {}

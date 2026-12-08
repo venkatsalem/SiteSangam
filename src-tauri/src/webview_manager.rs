@@ -18,6 +18,14 @@ use crate::types::{
 
 const HIBERNATE_CHECK_INTERVAL_SECS: u64 = 15;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PhysicalInsets {
+    left: i32,
+    top: i32,
+    right_inset: u32,
+    bottom_inset: u32,
+}
+
 struct LiveTabView {
     session_id: String,
     url: String,
@@ -28,6 +36,7 @@ struct LiveTabView {
 struct BrowserRuntimeInner {
     app_state: AppStatePayload,
     viewport: ContentBounds,
+    physical_insets: Option<PhysicalInsets>,
     overlay_active: bool,
     window_visible: bool,
     active_web_tab_id: Option<String>,
@@ -55,6 +64,7 @@ impl BrowserManager {
                     viewport_width: 1124.0,
                     viewport_height: 722.0,
                 },
+                physical_insets: None,
                 overlay_active: false,
                 window_visible: true,
                 active_web_tab_id: None,
@@ -94,7 +104,7 @@ impl BrowserManager {
     }
 
     pub fn set_window_visible(&self, visible: bool) {
-        let (wv_opt, viewport) = {
+        let (wv_opt, viewport, insets) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.window_visible = visible;
             let active_id = guard.active_web_tab_id.clone();
@@ -113,19 +123,61 @@ impl BrowserManager {
             } else {
                 None
             };
-            (wv, guard.viewport)
+            (wv, guard.viewport, guard.physical_insets)
         };
 
         if let Some(wv) = wv_opt {
-            if let Some((pos, size)) = self.resolve_physical_bounds(viewport) {
+            if let Some((pos, size)) = self.resolve_physical_bounds(viewport, insets) {
                 apply_webview_bounds(&wv, pos, size);
             }
             let _ = wv.show();
         }
     }
 
+    pub fn on_window_resized(&self, width: u32, height: u32, minimized: bool) {
+        let resize_target: Option<(Webview, PhysicalPosition<i32>, PhysicalSize<u32>, bool)> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let was_visible = guard.window_visible;
+            let now_visible = !minimized && width > 0 && height > 0;
+            guard.window_visible = now_visible;
+
+            if now_visible && !guard.overlay_active {
+                let rect = guard
+                    .physical_insets
+                    .and_then(|ins| compute_rect_from_insets(width, height, ins))
+                    .or_else(|| compute_physical_rect(width, height, guard.viewport));
+                if let (Some(wv), Some((pos, size))) = (
+                    guard
+                        .active_web_tab_id
+                        .as_ref()
+                        .and_then(|id| guard.live_views.get(id))
+                        .map(|lv| lv.webview.clone()),
+                    rect,
+                ) {
+                    Some((wv, pos, size, !was_visible))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((wv, pos, size, should_show)) = resize_target {
+            apply_webview_bounds(&wv, pos, size);
+            if should_show {
+                let _ = wv.show();
+            }
+        }
+    }
+
+    pub fn invalidate_physical_insets(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.physical_insets = None;
+    }
+
     pub fn set_shell_zoom(&self, _factor: f64) {
-        let (wv_opt, viewport) = {
+        let (wv_opt, viewport, insets) = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let visible =
                 guard.window_visible && !guard.overlay_active && guard.viewport.width > 1.0 && guard.viewport.height > 1.0;
@@ -138,23 +190,30 @@ impl BrowserManager {
             } else {
                 None
             };
-            (wv, guard.viewport)
+            (wv, guard.viewport, guard.physical_insets)
         };
         if let Some(wv) = wv_opt {
-            if let Some((pos, size)) = self.resolve_physical_bounds(viewport) {
+            if let Some((pos, size)) = self.resolve_physical_bounds(viewport, insets) {
                 apply_webview_bounds(&wv, pos, size);
             }
         }
     }
 
+    fn main_window_inner_size(&self) -> Option<PhysicalSize<u32>> {
+        let app = self.app_handle.lock().ok().and_then(|g| g.clone())?;
+        let main_win = app.get_window("main")?;
+        main_win.inner_size().ok()
+    }
+
     fn resolve_physical_bounds(
         &self,
         bounds: ContentBounds,
+        insets: Option<PhysicalInsets>,
     ) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
-        let app = self.app_handle.lock().ok().and_then(|g| g.clone())?;
-        let main_win = app.get_window("main")?;
-        let inner = main_win.inner_size().ok()?;
-        compute_physical_rect(inner.width, inner.height, bounds)
+        let inner = self.main_window_inner_size()?;
+        insets
+            .and_then(|ins| compute_rect_from_insets(inner.width, inner.height, ins))
+            .or_else(|| compute_physical_rect(inner.width, inner.height, bounds))
     }
 
     pub fn save_state(&self, mut next_state: AppStatePayload) -> Result<(), String> {
@@ -371,21 +430,22 @@ impl BrowserManager {
     }
 
     pub fn set_overlay_active(&self, active: bool) {
-        let view_to_toggle: Option<(bool, Webview, ContentBounds)> = {
+        let view_to_toggle: Option<(bool, Webview, ContentBounds, Option<PhysicalInsets>)> = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.overlay_active = active;
             let bounds = guard.viewport;
+            let insets = guard.physical_insets;
             let can_show = !active && guard.window_visible;
             guard
                 .active_web_tab_id
                 .as_ref()
                 .and_then(|id| guard.live_views.get(id))
-                .map(|lv| (can_show, lv.webview.clone(), bounds))
+                .map(|lv| (can_show, lv.webview.clone(), bounds, insets))
         };
 
-        if let Some((show, wv, bounds)) = view_to_toggle {
+        if let Some((show, wv, bounds, insets)) = view_to_toggle {
             if show {
-                if let Some((pos, size)) = self.resolve_physical_bounds(bounds) {
+                if let Some((pos, size)) = self.resolve_physical_bounds(bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
                     return;
@@ -396,21 +456,55 @@ impl BrowserManager {
     }
 
     pub fn sync_viewport(&self, bounds: ContentBounds) {
-        let active_wv = {
+        let inner = self.main_window_inner_size();
+        let (active_wv, chosen_bounds) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.viewport = bounds;
+
+            let computed = inner.and_then(|sz| {
+                let rect = compute_physical_rect(sz.width, sz.height, bounds)?;
+                if bounds.viewport_width > 0.0 && bounds.viewport_height > 0.0 {
+                    let sx = sz.width as f64 / bounds.viewport_width;
+                    let sy = sz.height as f64 / bounds.viewport_height;
+                    let max_s = sx.max(sy);
+                    let skew_ok = max_s > 0.0 && ((sx - sy).abs() / max_s) < 0.03;
+                    if skew_ok || guard.physical_insets.is_none() {
+                        let (pos, size) = rect;
+                        guard.physical_insets = Some(PhysicalInsets {
+                            left: pos.x,
+                            top: pos.y,
+                            right_inset: sz
+                                .width
+                                .saturating_sub(pos.x.max(0) as u32 + size.width),
+                            bottom_inset: sz
+                                .height
+                                .saturating_sub(pos.y.max(0) as u32 + size.height),
+                        });
+                        Some(rect)
+                    } else {
+                        guard
+                            .physical_insets
+                            .and_then(|ins| compute_rect_from_insets(sz.width, sz.height, ins))
+                            .or(Some(rect))
+                    }
+                } else {
+                    Some(rect)
+                }
+            });
+
             let visible =
                 guard.window_visible && !guard.overlay_active && bounds.width > 1.0 && bounds.height > 1.0;
-            guard
+            let wv = guard
                 .active_web_tab_id
                 .as_ref()
                 .and_then(|id| guard.live_views.get(id))
-                .map(|lv| (visible, lv.webview.clone()))
+                .map(|lv| (visible, lv.webview.clone()));
+            (wv, computed)
         };
 
         if let Some((visible, wv)) = active_wv {
             if visible {
-                if let Some((pos, size)) = self.resolve_physical_bounds(bounds) {
+                if let Some((pos, size)) = chosen_bounds {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
                     return;
@@ -429,7 +523,7 @@ impl BrowserManager {
     ) -> Result<(), String> {
         let normalized_url = normalize_user_url(url_str)?;
 
-        let (prev_wv, existing_same_session, old_diff_session, bounds, overlay) = {
+        let (prev_wv, existing_same_session, old_diff_session, bounds, insets, overlay) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let prev_id = guard.active_web_tab_id.clone();
             let prev_wv = prev_id
@@ -471,6 +565,7 @@ impl BrowserManager {
                 existing,
                 old_diff_session,
                 guard.viewport,
+                guard.physical_insets,
                 guard.overlay_active || !guard.window_visible,
             )
         };
@@ -484,7 +579,7 @@ impl BrowserManager {
 
         if let Some(wv) = existing_same_session {
             if !overlay {
-                if let Some((pos, size)) = self.resolve_physical_bounds(bounds) {
+                if let Some((pos, size)) = self.resolve_physical_bounds(bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
                     return Ok(());
@@ -494,7 +589,7 @@ impl BrowserManager {
             return Ok(());
         }
 
-        self.create_child_webview(app, tab_id, &normalized_url, session_id, bounds, overlay)
+        self.create_child_webview(app, tab_id, &normalized_url, session_id, bounds, insets, overlay)
     }
 
     pub fn navigate_tab(
@@ -508,7 +603,7 @@ impl BrowserManager {
         let parsed = Url::parse(&normalized_url)
             .map_err(|e| format!("Invalid URL '{}': {}", raw_url, e))?;
 
-        let (existing, bounds, window_visible) = {
+        let (existing, bounds, insets, window_visible) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.overlay_active = false;
             guard.active_web_tab_id = Some(tab_id.to_owned());
@@ -528,13 +623,14 @@ impl BrowserManager {
             (
                 existing,
                 guard.viewport,
+                guard.physical_insets,
                 guard.window_visible,
             )
         };
 
         if let Some(wv) = existing {
             if window_visible {
-                if let Some((pos, size)) = self.resolve_physical_bounds(bounds) {
+                if let Some((pos, size)) = self.resolve_physical_bounds(bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
                 }
@@ -667,6 +763,7 @@ impl BrowserManager {
         url_str: &str,
         session_id: &str,
         bounds: ContentBounds,
+        insets: Option<PhysicalInsets>,
         overlay: bool,
     ) -> Result<(), String> {
         let main_win = app
@@ -772,10 +869,11 @@ impl BrowserManager {
             builder = builder.data_store_identifier(*uuid.as_bytes());
         }
 
-        let resolved = main_win
-            .inner_size()
-            .ok()
-            .and_then(|inner| compute_physical_rect(inner.width, inner.height, bounds));
+        let resolved = main_win.inner_size().ok().and_then(|inner| {
+            insets
+                .and_then(|ins| compute_rect_from_insets(inner.width, inner.height, ins))
+                .or_else(|| compute_physical_rect(inner.width, inner.height, bounds))
+        });
         let (pos, size, should_show) = match resolved {
             Some((p, s)) if !overlay => (
                 p,
@@ -828,6 +926,28 @@ fn apply_webview_bounds(wv: &Webview, pos: PhysicalPosition<i32>, size: Physical
         position: pos.into(),
         size: size.into(),
     });
+}
+
+fn compute_rect_from_insets(
+    inner_w: u32,
+    inner_h: u32,
+    insets: PhysicalInsets,
+) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    if inner_w == 0 || inner_h == 0 {
+        return None;
+    }
+    let left = insets.left.clamp(0, inner_w as i32);
+    let top = insets.top.clamp(0, inner_h as i32);
+    let pw = inner_w
+        .saturating_sub(left as u32)
+        .saturating_sub(insets.right_inset);
+    let ph = inner_h
+        .saturating_sub(top as u32)
+        .saturating_sub(insets.bottom_inset);
+    if pw == 0 || ph == 0 {
+        return None;
+    }
+    Some((PhysicalPosition::new(left, top), PhysicalSize::new(pw, ph)))
 }
 
 fn compute_physical_rect(
@@ -960,5 +1080,29 @@ mod tests {
         assert_eq!(pos.y, (82.0 * 1.375_f64).round() as i32);
         assert_eq!(pos.x + size.width as i32, 1500);
         assert_eq!(pos.y + size.height as i32, 1000);
+    }
+
+    #[test]
+    fn compute_rect_from_insets_preserves_sidebar_and_toolbar_across_resize() {
+        let insets = PhysicalInsets {
+            left: 308,
+            top: 113,
+            right_inset: 0,
+            bottom_inset: 0,
+        };
+
+        // Shrink window
+        let (pos_small, size_small) = compute_rect_from_insets(1000, 700, insets).unwrap();
+        assert_eq!(pos_small, PhysicalPosition::new(308, 113));
+        assert_eq!(size_small, PhysicalSize::new(692, 587));
+
+        // Enlarge / maximize window
+        let (pos_max, size_max) = compute_rect_from_insets(2560, 1440, insets).unwrap();
+        assert_eq!(pos_max, PhysicalPosition::new(308, 113));
+        assert_eq!(size_max, PhysicalSize::new(2252, 1327));
+
+        // Zero-sized (minimized) returns None
+        assert!(compute_rect_from_insets(0, 0, insets).is_none());
+        assert!(compute_rect_from_insets(250, 700, insets).is_none());
     }
 }
