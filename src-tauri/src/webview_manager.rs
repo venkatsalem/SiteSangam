@@ -41,6 +41,7 @@ struct BrowserRuntimeInner {
     physical_insets: Option<PhysicalInsets>,
     overlay_active: bool,
     window_visible: bool,
+    shell_zoom: f64,
     active_web_tab_id: Option<String>,
     live_views: HashMap<String, LiveTabView>,
 }
@@ -65,9 +66,11 @@ impl BrowserManager {
                     height: 640.0,
                     viewport_width: 1124.0,
                     viewport_height: 722.0,
+                    device_pixel_ratio: 0.0,
                 },
                 physical_insets: None,
                 overlay_active: false,
+                shell_zoom: 1.0,
                 window_visible: true,
                 active_web_tab_id: None,
                 live_views: HashMap::new(),
@@ -178,9 +181,10 @@ impl BrowserManager {
         guard.physical_insets = None;
     }
 
-    pub fn set_shell_zoom(&self, _factor: f64) {
+    pub fn set_shell_zoom(&self, factor: f64) {
         let (wv_opt, viewport, insets) = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shell_zoom = factor;
             let visible =
                 guard.window_visible && !guard.overlay_active && guard.viewport.width > 1.0 && guard.viewport.height > 1.0;
             let wv = if visible {
@@ -205,6 +209,11 @@ impl BrowserManager {
         let app = self.app_handle.lock().ok().and_then(|g| g.clone())?;
         let main_win = app.get_window("main")?;
         main_win.inner_size().ok()
+    }
+
+    fn main_window_scale_factor(&self) -> Option<f64> {
+        let app = self.app_handle.lock().ok().and_then(|g| g.clone())?;
+        app.get_window("main")?.scale_factor().ok()
     }
 
     fn resolve_physical_bounds(
@@ -497,41 +506,39 @@ impl BrowserManager {
         }
     }
 
-    pub fn sync_viewport(&self, bounds: ContentBounds) {
+    pub fn sync_viewport(&self, mut bounds: ContentBounds) {
         let inner = self.main_window_inner_size();
+        let scale = self.main_window_scale_factor();
         let (active_wv, chosen_bounds) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+
+            // Don't derive the CSS-to-physical factor from the DOM viewport size: it lags behind
+            // live resizes. The factor is more than the display scale. App zoom and Windows
+            // "Text size" apply too; WebView2's devicePixelRatio includes all three.
+            let factor = if cfg!(windows) {
+                Some(bounds.device_pixel_ratio)
+            } else {
+                scale.map(|s| s * guard.shell_zoom)
+            };
+            if let (Some(sz), Some(factor)) = (inner, factor) {
+                bounds = with_viewport_from_factor(bounds, sz.width, sz.height, factor);
+            }
             guard.viewport = bounds;
 
             let computed = inner.and_then(|sz| {
                 let rect = compute_physical_rect(sz.width, sz.height, bounds)?;
-                if bounds.viewport_width > 0.0 && bounds.viewport_height > 0.0 {
-                    let sx = sz.width as f64 / bounds.viewport_width;
-                    let sy = sz.height as f64 / bounds.viewport_height;
-                    let max_s = sx.max(sy);
-                    let skew_ok = max_s > 0.0 && ((sx - sy).abs() / max_s) < 0.03;
-                    if skew_ok || guard.physical_insets.is_none() {
-                        let (pos, size) = rect;
-                        guard.physical_insets = Some(PhysicalInsets {
-                            left: pos.x,
-                            top: pos.y,
-                            right_inset: sz
-                                .width
-                                .saturating_sub(pos.x.max(0) as u32 + size.width),
-                            bottom_inset: sz
-                                .height
-                                .saturating_sub(pos.y.max(0) as u32 + size.height),
-                        });
-                        Some(rect)
-                    } else {
-                        guard
-                            .physical_insets
-                            .and_then(|ins| compute_rect_from_insets(sz.width, sz.height, ins))
-                            .or(Some(rect))
-                    }
-                } else {
-                    Some(rect)
-                }
+                let (pos, size) = rect;
+                guard.physical_insets = Some(PhysicalInsets {
+                    left: pos.x,
+                    top: pos.y,
+                    right_inset: sz
+                        .width
+                        .saturating_sub(pos.x.max(0) as u32 + size.width),
+                    bottom_inset: sz
+                        .height
+                        .saturating_sub(pos.y.max(0) as u32 + size.height),
+                });
+                Some(rect)
             });
 
             let visible =
@@ -997,6 +1004,20 @@ fn compute_rect_from_insets(
     Some((PhysicalPosition::new(left, top), PhysicalSize::new(pw, ph)))
 }
 
+/// Sets the CSS viewport size to what the window holds at `factor` physical pixels per CSS pixel.
+fn with_viewport_from_factor(
+    mut bounds: ContentBounds,
+    inner_w: u32,
+    inner_h: u32,
+    factor: f64,
+) -> ContentBounds {
+    if factor > 0.0 {
+        bounds.viewport_width = f64::from(inner_w) / factor;
+        bounds.viewport_height = f64::from(inner_h) / factor;
+    }
+    bounds
+}
+
 fn compute_physical_rect(
     inner_w: u32,
     inner_h: u32,
@@ -1102,10 +1123,30 @@ mod tests {
             height: 718.0,
             viewport_width: 1200.0,
             viewport_height: 800.0,
+            device_pixel_ratio: 0.0,
         };
         let (pos, size) = compute_physical_rect(1200, 800, bounds).unwrap();
         assert_eq!(pos, PhysicalPosition::new(224, 82));
         assert_eq!(size, PhysicalSize::new(976, 718));
+    }
+
+    #[test]
+    fn stale_dom_viewport_does_not_shrink_the_view_when_text_is_scaled() {
+        // 1380x880 window at 100% display scale and 110% text size, with an out-of-date viewport.
+        let stale = ContentBounds {
+            x: 56.0,
+            y: 82.0,
+            width: 1380.0 / 1.1 - 56.0,
+            height: 880.0 / 1.1 - 82.0,
+            viewport_width: 900.0,
+            viewport_height: 600.0,
+            device_pixel_ratio: 1.1,
+        };
+        let bounds = with_viewport_from_factor(stale, 1380, 880, stale.device_pixel_ratio);
+        let (pos, size) = compute_physical_rect(1380, 880, bounds).unwrap();
+        assert_eq!((pos.x, pos.y), (62, 90));
+        assert_eq!(pos.x + size.width as i32, 1380);
+        assert_eq!(pos.y + size.height as i32, 880);
     }
 
     #[test]
@@ -1121,6 +1162,7 @@ mod tests {
             height: vh - 82.0,
             viewport_width: vw,
             viewport_height: vh,
+            device_pixel_ratio: 0.0,
         };
         let (pos, size) = compute_physical_rect(1500, 1000, bounds).unwrap();
         assert_eq!(pos.x, (224.0 * 1.375_f64).round() as i32);

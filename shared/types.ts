@@ -82,6 +82,7 @@ export interface ContentBounds {
   height: number;
   viewportWidth: number;
   viewportHeight: number;
+  devicePixelRatio: number;
 }
 
 export interface TabNavigatedEvent {

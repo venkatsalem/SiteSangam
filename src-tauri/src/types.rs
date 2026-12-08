@@ -152,6 +152,8 @@ pub struct ContentBounds {
     pub viewport_width: f64,
     #[serde(default)]
     pub viewport_height: f64,
+    #[serde(default)]
+    pub device_pixel_ratio: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]

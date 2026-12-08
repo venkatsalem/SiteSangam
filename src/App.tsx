@@ -211,6 +211,7 @@ export const App: React.FC = () => {
         height: r.height,
         viewportWidth,
         viewportHeight,
+        devicePixelRatio: window.devicePixelRatio,
       })
       .catch(() => {});
   }, []);
