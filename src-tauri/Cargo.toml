@@ -15,8 +15,6 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["unstable", "tray-icon", "image-png"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -30,6 +28,9 @@ unicode-normalization = "0.1"
 arboard = "3"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5"] }
+# Used directly instead of tauri-plugin-dialog, whose injected script replaces
+# window.confirm/alert on every website.
+rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

@@ -4,7 +4,6 @@ mod types;
 mod vault;
 mod webview_manager;
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -157,8 +156,30 @@ fn delete_note(state: State<'_, RuntimeState>, tab_id: String) {
 }
 
 #[tauri::command]
-fn import_icon_file(state: State<'_, RuntimeState>, file_path: String) -> Result<String, String> {
-    import_custom_icon(state.browser.data_dir(), Path::new(&file_path))
+async fn pick_and_import_icon(
+    window: Window,
+    state: State<'_, RuntimeState>,
+) -> Result<Option<String>, String> {
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let parent = window.clone();
+    // macOS requires the dialog to be created on the main thread.
+    window
+        .run_on_main_thread(move || {
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Choose Custom Icon Image")
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "svg", "ico"])
+                .set_parent(&parent)
+                .pick_file();
+            tauri::async_runtime::spawn(async move {
+                let _ = sender.send(dialog.await).await;
+            });
+        })
+        .map_err(|e| format!("Failed to open file dialog: {}", e))?;
+
+    match receiver.recv().await.flatten() {
+        Some(file) => import_custom_icon(state.browser.data_dir(), file.path()).map(Some),
+        None => Ok(None),
+    }
 }
 
 #[tauri::command]
@@ -303,8 +324,6 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .manage(vault_manager)
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -382,7 +401,7 @@ pub fn run() {
             read_note,
             write_note,
             delete_note,
-            import_icon_file,
+            pick_and_import_icon,
             read_custom_icon,
             set_theme_source,
             set_shell_zoom,

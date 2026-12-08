@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { open } from '@tauri-apps/plugin-dialog';
 
 import type {
   AppStatePayload,
@@ -119,15 +118,7 @@ export const siteSangamApi = {
   writeNote: (tabId: string, content: string) => invoke<void>('write_note', { tabId, content }),
   deleteNote: (tabId: string) => invoke<void>('delete_note', { tabId }),
 
-  async pickAndImportIcon(): Promise<string | null> {
-    const selected = await open({
-      multiple: false,
-      title: 'Choose Custom Icon Image',
-      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'svg', 'ico'] }],
-    });
-    if (!selected || Array.isArray(selected)) return null;
-    return invoke<string>('import_icon_file', { filePath: selected });
-  },
+  pickAndImportIcon: () => invoke<string | null>('pick_and_import_icon'),
   readCustomIcon: (fileName: string) => invoke<string>('read_custom_icon', { fileName }),
   setThemeSource: (source: ThemePreference) => invoke<void>('set_theme_source', { source }),
 

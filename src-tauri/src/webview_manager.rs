@@ -890,9 +890,12 @@ impl BrowserManager {
                     },
                 );
             })
-            .on_new_window(move |url, _features| {
+            .on_new_window(move |url, features| {
                 let scheme = url.scheme();
-                if scheme == "http" || scheme == "https" {
+                // A popup that asks for a size is a sign-in or payment window. It has to be a
+                // real window so it can report back to the page through `window.opener`.
+                let is_popup = features.size().is_some();
+                if !is_popup && (scheme == "http" || scheme == "https") {
                     let _ = app_pop.emit(
                         "open-url-in-new-tab",
                         OpenUrlInNewTabEvent {
