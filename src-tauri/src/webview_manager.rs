@@ -913,7 +913,7 @@ impl BrowserManager {
         {
             let uuid = Uuid::parse_str(session_id)
                 .unwrap_or_else(|_| Uuid::new_v5(&Uuid::NAMESPACE_OID, session_id.as_bytes()));
-            builder = builder.data_store_identifier(*uuid.as_bytes());
+            builder = builder.profile_identifier(*uuid.as_bytes());
         }
 
         let resolved = main_win.inner_size().ok().and_then(|inner| {
