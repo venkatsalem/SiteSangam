@@ -857,6 +857,9 @@ impl BrowserManager {
                 }
             });
 
+        // Tauri's own file-drop handler blocks HTML5 drag-and-drop inside pages on Windows.
+        builder = builder.disable_drag_drop_handler();
+
         #[cfg(not(target_os = "macos"))]
         {
             let session_dir = self.app_data_dir.join("sessions").join(sanitize_id(session_id));

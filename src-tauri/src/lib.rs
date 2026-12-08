@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, Webview, Window, WindowEvent};
 
 use crate::state::{
     delete_note_file, import_custom_icon, read_custom_icon_data_url, read_note_file,
@@ -161,7 +161,7 @@ fn read_custom_icon(state: State<'_, RuntimeState>, file_name: String) -> Result
 }
 
 #[tauri::command]
-fn set_theme_source(window: WebviewWindow, source: String) -> Result<(), String> {
+fn set_theme_source(window: Window, source: String) -> Result<(), String> {
     let theme = match source.as_str() {
         "light" => Some(Theme::Light),
         "dark" => Some(Theme::Dark),
@@ -174,12 +174,12 @@ fn set_theme_source(window: WebviewWindow, source: String) -> Result<(), String>
 
 #[tauri::command]
 fn set_shell_zoom(
-    window: WebviewWindow,
+    webview: Webview,
     state: State<'_, RuntimeState>,
     factor: f64,
 ) -> Result<(), String> {
     let clamped = factor.clamp(0.5, 2.5);
-    window
+    webview
         .set_zoom(clamped)
         .map_err(|e| format!("Failed to set zoom factor: {}", e))?;
     state.browser.set_shell_zoom(clamped);
@@ -199,7 +199,8 @@ async fn vault_fill_login(
 }
 
 fn show_main_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
+    // Not `get_webview_window`: it returns None once site child WebViews are attached.
+    if let Some(win) = app.get_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_always_on_top(true);
