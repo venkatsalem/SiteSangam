@@ -334,7 +334,7 @@ button:disabled {
   gap: 4px;
 }
 
-.workspace-rail.icon-only .brand-text {
+.workspace-rail.icon-only .brand-title {
   display: none;
 }
 

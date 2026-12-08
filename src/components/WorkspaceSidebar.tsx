@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArchiveRestore, Crosshair, Fingerprint, Plus, Settings, Shield, X } from 'lucide-react';
+import { ArchiveRestore, Fingerprint, Plus, Settings, Shield, X } from 'lucide-react';
 import type { SessionProfile, TabItem, Workspace } from '../../shared/types';
 import { IconRenderer } from './IconRenderer';
 import { MemoryReadout } from './MemoryUsage';
@@ -61,10 +61,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
       style={{ width }}
     >
       <div className="workspace-rail-header">
-        <span className="brand-title">
-          <Crosshair size={16} strokeWidth={2.2} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-          <span className="brand-text">SiteSangam</span>
-        </span>
+        <span className="brand-title">SiteSangam</span>
         <button
           type="button"
           className="icon-btn"
