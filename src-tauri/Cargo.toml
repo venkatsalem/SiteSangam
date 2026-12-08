@@ -1,0 +1,38 @@
+[package]
+name = "sitesangam"
+version = "0.1.0"
+description = "Multi-workspace, multi-session OS browser manager built with Tauri v2, Rust, React, and TypeScript"
+authors = ["Venkat Sadasivam"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "sitesangam_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["unstable", "tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+rand = "0.8"
+aes-gcm = "0.10"
+scrypt = "0.11"
+base64 = "0.22"
+zeroize = { version = "1", features = ["derive"] }
+unicode-normalization = "0.1"
+arboard = "3"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,104 @@
+export type ThemePreference = 'system' | 'light' | 'dark';
+export type TabKind = 'web' | 'note';
+
+export interface IconSpec {
+  kind: 'favicon' | 'lucide' | 'emoji' | 'image';
+  value: string;
+  color?: string;
+}
+
+export interface SessionProfile {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  defaultSessionId: string;
+  icon: IconSpec;
+  activeTabId: string | null;
+}
+
+export interface TabItem {
+  id: string;
+  workspaceId: string;
+  kind: TabKind;
+  url: string;
+  title: string;
+  pinned: boolean;
+  sessionIdOverride: string | null;
+  icon: IconSpec | null;
+  keepAwake: boolean;
+  hibernated: boolean;
+  faviconUrl?: string | null;
+}
+
+export interface AppSettings {
+  theme: ThemePreference;
+  hibernateMinutes: number;
+  closeToTray: boolean;
+}
+
+export interface AppStatePayload {
+  activeWorkspaceId: string;
+  workspaces: Workspace[];
+  sessions: SessionProfile[];
+  tabs: TabItem[];
+  settings: AppSettings;
+}
+
+export interface ContentBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
+export interface TabNavigatedEvent {
+  tabId: string;
+  url: string;
+  faviconUrl?: string | null;
+}
+
+export interface TabTitleChangedEvent {
+  tabId: string;
+  title: string;
+}
+
+export interface OpenUrlInNewTabEvent {
+  sourceTabId: string;
+  url: string;
+}
+
+export interface VaultEntry {
+  id: string;
+  title: string;
+  username: string;
+  password: string;
+  domains: string[];
+  notes: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface VaultEntryInput {
+  title: string;
+  username: string;
+  password: string;
+  domains: string[];
+  notes: string;
+}
+
+export interface VaultStatus {
+  exists: boolean;
+  unlocked: boolean;
+  autoLockMinutes: number;
+}
+
+export type VaultResult =
+  | { ok: true; entries: VaultEntry[] }
+  | { ok: false; error: string };

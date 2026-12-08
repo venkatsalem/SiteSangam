@@ -1,0 +1,964 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tauri::webview::{NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewUrl};
+use url::Url;
+use uuid::Uuid;
+
+use crate::state::{load_persisted_state, save_persisted_state};
+use crate::types::{
+    AppStatePayload, ContentBounds, OpenUrlInNewTabEvent, TabKind, TabNavigatedEvent,
+    TabTitleChangedEvent,
+};
+
+const HIBERNATE_CHECK_INTERVAL_SECS: u64 = 15;
+
+struct LiveTabView {
+    session_id: String,
+    url: String,
+    webview: Webview,
+    last_active_at: Instant,
+}
+
+struct BrowserRuntimeInner {
+    app_state: AppStatePayload,
+    viewport: ContentBounds,
+    overlay_active: bool,
+    window_visible: bool,
+    active_web_tab_id: Option<String>,
+    live_views: HashMap<String, LiveTabView>,
+}
+
+pub struct BrowserManager {
+    inner: Arc<Mutex<BrowserRuntimeInner>>,
+    app_data_dir: PathBuf,
+    app_handle: Arc<Mutex<Option<AppHandle>>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl BrowserManager {
+    pub fn new(app_data_dir: PathBuf) -> Arc<Self> {
+        let app_state = load_persisted_state(&app_data_dir);
+        let mgr = Arc::new(Self {
+            inner: Arc::new(Mutex::new(BrowserRuntimeInner {
+                app_state,
+                viewport: ContentBounds {
+                    x: 224.0,
+                    y: 82.0,
+                    width: 900.0,
+                    height: 640.0,
+                    viewport_width: 1124.0,
+                    viewport_height: 722.0,
+                },
+                overlay_active: false,
+                window_visible: true,
+                active_web_tab_id: None,
+                live_views: HashMap::new(),
+            })),
+            app_data_dir,
+            app_handle: Arc::new(Mutex::new(None)),
+            shutdown: Arc::new(AtomicBool::new(false)),
+        });
+
+        Self::spawn_hibernation_loop(&mgr);
+        mgr
+    }
+
+    pub fn attach_app_handle(&self, app: AppHandle) {
+        if let Ok(mut guard) = self.app_handle.lock() {
+            *guard = Some(app);
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+    }
+
+    pub fn data_dir(&self) -> &PathBuf {
+        &self.app_data_dir
+    }
+
+    pub fn get_state(&self) -> AppStatePayload {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.app_state.clone()
+    }
+
+    pub fn is_close_to_tray(&self) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.app_state.settings.close_to_tray
+    }
+
+    pub fn set_window_visible(&self, visible: bool) {
+        let (wv_opt, viewport) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.window_visible = visible;
+            let active_id = guard.active_web_tab_id.clone();
+            let can_show = visible && !guard.overlay_active;
+            let wv = if let Some(ref id) = active_id {
+                if let Some(lv) = guard.live_views.get_mut(id) {
+                    lv.last_active_at = Instant::now();
+                    if can_show {
+                        Some(lv.webview.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (wv, guard.viewport)
+        };
+
+        if let Some(wv) = wv_opt {
+            if let Some((pos, size)) = self.resolve_physical_bounds(viewport) {
+                apply_webview_bounds(&wv, pos, size);
+            }
+            let _ = wv.show();
+        }
+    }
+
+    pub fn set_shell_zoom(&self, _factor: f64) {
+        let (wv_opt, viewport) = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let visible =
+                guard.window_visible && !guard.overlay_active && guard.viewport.width > 1.0 && guard.viewport.height > 1.0;
+            let wv = if visible {
+                guard
+                    .active_web_tab_id
+                    .as_ref()
+                    .and_then(|id| guard.live_views.get(id))
+                    .map(|lv| lv.webview.clone())
+            } else {
+                None
+            };
+            (wv, guard.viewport)
+        };
+        if let Some(wv) = wv_opt {
+            if let Some((pos, size)) = self.resolve_physical_bounds(viewport) {
+                apply_webview_bounds(&wv, pos, size);
+            }
+        }
+    }
+
+    fn resolve_physical_bounds(
+        &self,
+        bounds: ContentBounds,
+    ) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+        let app = self.app_handle.lock().ok().and_then(|g| g.clone())?;
+        let main_win = app.get_window("main")?;
+        let inner = main_win.inner_size().ok()?;
+        compute_physical_rect(inner.width, inner.height, bounds)
+    }
+
+    pub fn save_state(&self, mut next_state: AppStatePayload) -> Result<(), String> {
+        let mut stale_views: Vec<Webview> = Vec::new();
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut valid_ids = HashSet::new();
+            for tab in &mut next_state.tabs {
+                valid_ids.insert(tab.id.clone());
+                if let Some(lv) = guard.live_views.get(&tab.id) {
+                    if tab.kind == TabKind::Web && tab.url.trim().is_empty() && !lv.url.is_empty() {
+                        tab.url = lv.url.clone();
+                    }
+                    tab.hibernated = tab.kind == TabKind::Note;
+                } else if tab.kind == TabKind::Note || tab.url.trim().is_empty() {
+                    tab.hibernated = false;
+                } else {
+                    tab.hibernated = true;
+                }
+            }
+
+            // Only close child WebViews if the tab was deleted or converted into a Markdown Note.
+            let remove_keys: Vec<String> = guard
+                .live_views
+                .keys()
+                .filter(|id| {
+                    !valid_ids.contains(*id)
+                        || next_state
+                            .tabs
+                            .iter()
+                            .find(|t| &t.id == *id)
+                            .map(|t| t.kind == TabKind::Note)
+                            .unwrap_or(true)
+                })
+                .cloned()
+                .collect();
+
+            for id in remove_keys {
+                if let Some(lv) = guard.live_views.remove(&id) {
+                    stale_views.push(lv.webview);
+                }
+                if guard.active_web_tab_id.as_deref() == Some(id.as_str()) {
+                    guard.active_web_tab_id = None;
+                }
+            }
+
+            guard.app_state = next_state.clone();
+        }
+
+        for wv in stale_views {
+            let _ = wv.close();
+        }
+        save_persisted_state(&self.app_data_dir, &next_state)
+    }
+
+    fn spawn_hibernation_loop(mgr: &Arc<Self>) {
+        let mgr_weak = Arc::clone(mgr);
+        thread::spawn(move || {
+            while !mgr_weak.shutdown.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_secs(HIBERNATE_CHECK_INTERVAL_SECS));
+                if mgr_weak.shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                mgr_weak.check_and_hibernate_idle_tabs();
+            }
+        });
+    }
+
+    fn check_and_hibernate_idle_tabs(&self) {
+        let mut to_close: Vec<(String, Webview)> = Vec::new();
+        let app_opt: Option<AppHandle>;
+        let snapshot_to_save: Option<AppStatePayload>;
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let minutes = guard.app_state.settings.hibernate_minutes;
+            if minutes == 0 {
+                return;
+            }
+            let threshold = Duration::from_secs(minutes * 60);
+            let active_id = guard.active_web_tab_id.clone();
+            let window_visible = guard.window_visible;
+
+            let candidates: Vec<String> = guard
+                .live_views
+                .iter()
+                .filter_map(|(tab_id, lv)| {
+                    // When the window is open, keep the currently focused tab awake.
+                    // When hidden to tray, allow hibernating all tabs after the idle timeout.
+                    if window_visible && active_id.as_deref() == Some(tab_id.as_str()) {
+                        return None;
+                    }
+                    if lv.last_active_at.elapsed() < threshold {
+                        return None;
+                    }
+                    let keep_awake = guard
+                        .app_state
+                        .tabs
+                        .iter()
+                        .find(|t| &t.id == tab_id)
+                        .map(|t| t.keep_awake)
+                        .unwrap_or(false);
+                    if keep_awake {
+                        None
+                    } else {
+                        Some(tab_id.clone())
+                    }
+                })
+                .collect();
+
+            if candidates.is_empty() {
+                return;
+            }
+
+            for tab_id in candidates {
+                if guard.active_web_tab_id.as_deref() == Some(tab_id.as_str()) {
+                    guard.active_web_tab_id = None;
+                }
+                if let Some(lv) = guard.live_views.remove(&tab_id) {
+                    to_close.push((tab_id.clone(), lv.webview));
+                    if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.hibernated = true;
+                    }
+                }
+            }
+            snapshot_to_save = Some(guard.app_state.clone());
+            app_opt = self.app_handle.lock().ok().and_then(|g| g.clone());
+        }
+
+        let hibernated_ids: Vec<String> = to_close.iter().map(|(id, _)| id.clone()).collect();
+        for (_, wv) in to_close {
+            let _ = wv.close();
+        }
+        if let Some(ref st) = snapshot_to_save {
+            let _ = save_persisted_state(&self.app_data_dir, st);
+        }
+        if let Some(app) = app_opt {
+            let _ = app.emit("tabs-hibernated", hibernated_ids);
+        }
+    }
+
+    pub fn hibernate_all_inactive(&self) -> Vec<String> {
+        let mut to_close: Vec<(String, Webview)> = Vec::new();
+        let snapshot_to_save: Option<AppStatePayload>;
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let active_id = if guard.window_visible {
+                guard.active_web_tab_id.clone()
+            } else {
+                None
+            };
+            let candidates: Vec<String> = guard
+                .live_views
+                .keys()
+                .filter(|id| active_id.as_deref() != Some(id.as_str()))
+                .cloned()
+                .collect();
+            for tab_id in candidates {
+                if guard.active_web_tab_id.as_deref() == Some(tab_id.as_str()) {
+                    guard.active_web_tab_id = None;
+                }
+                if let Some(lv) = guard.live_views.remove(&tab_id) {
+                    to_close.push((tab_id.clone(), lv.webview));
+                    if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.hibernated = true;
+                    }
+                }
+            }
+            snapshot_to_save = if to_close.is_empty() {
+                None
+            } else {
+                Some(guard.app_state.clone())
+            };
+        }
+
+        let ids: Vec<String> = to_close.iter().map(|(id, _)| id.clone()).collect();
+        for (_, wv) in to_close {
+            let _ = wv.close();
+        }
+        if let Some(ref st) = snapshot_to_save {
+            let _ = save_persisted_state(&self.app_data_dir, st);
+        }
+        if let Ok(guard) = self.app_handle.lock() {
+            if let Some(ref app) = *guard {
+                if !ids.is_empty() {
+                    let _ = app.emit("tabs-hibernated", ids.clone());
+                }
+            }
+        }
+        ids
+    }
+
+    pub fn hibernate_tab(&self, tab_id: &str) {
+        let (wv_opt, state_opt) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.active_web_tab_id.as_deref() == Some(tab_id) {
+                guard.active_web_tab_id = None;
+            }
+            let removed = guard.live_views.remove(tab_id);
+            if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                if !tab.url.trim().is_empty() && tab.kind == TabKind::Web {
+                    tab.hibernated = true;
+                }
+            }
+            (removed.map(|l| l.webview), Some(guard.app_state.clone()))
+        };
+        if let Some(wv) = wv_opt {
+            let _ = wv.close();
+        }
+        if let Some(ref st) = state_opt {
+            let _ = save_persisted_state(&self.app_data_dir, st);
+        }
+    }
+
+    pub fn set_overlay_active(&self, active: bool) {
+        let view_to_toggle: Option<(bool, Webview, ContentBounds)> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.overlay_active = active;
+            let bounds = guard.viewport;
+            let can_show = !active && guard.window_visible;
+            guard
+                .active_web_tab_id
+                .as_ref()
+                .and_then(|id| guard.live_views.get(id))
+                .map(|lv| (can_show, lv.webview.clone(), bounds))
+        };
+
+        if let Some((show, wv, bounds)) = view_to_toggle {
+            if show {
+                if let Some((pos, size)) = self.resolve_physical_bounds(bounds) {
+                    apply_webview_bounds(&wv, pos, size);
+                    let _ = wv.show();
+                    return;
+                }
+            }
+            let _ = wv.hide();
+        }
+    }
+
+    pub fn sync_viewport(&self, bounds: ContentBounds) {
+        let active_wv = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.viewport = bounds;
+            let visible =
+                guard.window_visible && !guard.overlay_active && bounds.width > 1.0 && bounds.height > 1.0;
+            guard
+                .active_web_tab_id
+                .as_ref()
+                .and_then(|id| guard.live_views.get(id))
+                .map(|lv| (visible, lv.webview.clone()))
+        };
+
+        if let Some((visible, wv)) = active_wv {
+            if visible {
+                if let Some((pos, size)) = self.resolve_physical_bounds(bounds) {
+                    apply_webview_bounds(&wv, pos, size);
+                    let _ = wv.show();
+                    return;
+                }
+            }
+            let _ = wv.hide();
+        }
+    }
+
+    pub fn activate_web_tab(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        tab_id: &str,
+        url_str: &str,
+        session_id: &str,
+    ) -> Result<(), String> {
+        let normalized_url = normalize_user_url(url_str)?;
+
+        let (prev_wv, existing_same_session, old_diff_session, bounds, overlay) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_id = guard.active_web_tab_id.clone();
+            let prev_wv = prev_id
+                .as_ref()
+                .filter(|id| id.as_str() != tab_id)
+                .and_then(|id| {
+                    if let Some(lv) = guard.live_views.get_mut(id) {
+                        lv.last_active_at = Instant::now();
+                        Some(lv.webview.clone())
+                    } else {
+                        None
+                    }
+                });
+
+            let existing = guard.live_views.get(tab_id).and_then(|lv| {
+                if lv.session_id == session_id {
+                    Some(lv.webview.clone())
+                } else {
+                    None
+                }
+            });
+
+            let old_diff_session = if existing.is_none() {
+                guard.live_views.remove(tab_id).map(|l| l.webview)
+            } else {
+                None
+            };
+
+            guard.active_web_tab_id = Some(tab_id.to_owned());
+            guard.overlay_active = false;
+            if let Some(lv) = guard.live_views.get_mut(tab_id) {
+                lv.last_active_at = Instant::now();
+            }
+            if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.hibernated = false;
+            }
+            (
+                prev_wv,
+                existing,
+                old_diff_session,
+                guard.viewport,
+                guard.overlay_active || !guard.window_visible,
+            )
+        };
+
+        if let Some(prev) = prev_wv {
+            let _ = prev.hide();
+        }
+        if let Some(old) = old_diff_session {
+            let _ = old.close();
+        }
+
+        if let Some(wv) = existing_same_session {
+            if !overlay {
+                if let Some((pos, size)) = self.resolve_physical_bounds(bounds) {
+                    apply_webview_bounds(&wv, pos, size);
+                    let _ = wv.show();
+                    return Ok(());
+                }
+            }
+            let _ = wv.hide();
+            return Ok(());
+        }
+
+        self.create_child_webview(app, tab_id, &normalized_url, session_id, bounds, overlay)
+    }
+
+    pub fn navigate_tab(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        tab_id: &str,
+        raw_url: &str,
+        session_id: &str,
+    ) -> Result<String, String> {
+        let normalized_url = normalize_user_url(raw_url)?;
+        let parsed = Url::parse(&normalized_url)
+            .map_err(|e| format!("Invalid URL '{}': {}", raw_url, e))?;
+
+        let (existing, bounds, window_visible) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.overlay_active = false;
+            guard.active_web_tab_id = Some(tab_id.to_owned());
+            if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.url = normalized_url.clone();
+                tab.hibernated = false;
+            }
+            let existing = guard.live_views.get_mut(tab_id).and_then(|lv| {
+                if lv.session_id == session_id {
+                    lv.url = normalized_url.clone();
+                    lv.last_active_at = Instant::now();
+                    Some(lv.webview.clone())
+                } else {
+                    None
+                }
+            });
+            (
+                existing,
+                guard.viewport,
+                guard.window_visible,
+            )
+        };
+
+        if let Some(wv) = existing {
+            if window_visible {
+                if let Some((pos, size)) = self.resolve_physical_bounds(bounds) {
+                    apply_webview_bounds(&wv, pos, size);
+                    let _ = wv.show();
+                }
+            }
+            wv.navigate(parsed)
+                .map_err(|e| format!("Navigation failed: {}", e))?;
+            Ok(normalized_url)
+        } else {
+            self.activate_web_tab(app, tab_id, &normalized_url, session_id)?;
+            Ok(normalized_url)
+        }
+    }
+
+    pub fn deactivate_web_views(&self) {
+        let to_hide: Option<Webview> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .active_web_tab_id
+                .take()
+                .and_then(|id| guard.live_views.get_mut(&id))
+                .map(|lv| {
+                    lv.last_active_at = Instant::now();
+                    lv.webview.clone()
+                })
+        };
+        if let Some(wv) = to_hide {
+            let _ = wv.hide();
+        }
+    }
+
+    pub fn tab_go_back(&self, tab_id: &str) {
+        if let Some(wv) = self.get_live_webview(tab_id) {
+            let _ = wv.eval("window.history.back()");
+        }
+    }
+
+    pub fn tab_go_forward(&self, tab_id: &str) {
+        if let Some(wv) = self.get_live_webview(tab_id) {
+            let _ = wv.eval("window.history.forward()");
+        }
+    }
+
+    pub fn tab_reload(&self, tab_id: &str) {
+        if let Some(wv) = self.get_live_webview(tab_id) {
+            let _ = wv.eval("window.location.reload()");
+        }
+    }
+
+    pub fn tab_set_zoom(&self, tab_id: &str, factor: f64) -> Result<(), String> {
+        let clamped = factor.clamp(0.5, 2.5);
+        if let Some(wv) = self.get_live_webview(tab_id) {
+            wv.set_zoom(clamped)
+                .map_err(|e| format!("Failed to set tab zoom: {}", e))?;
+        }
+        Ok(())
+    }
+
+    pub fn fill_credentials_in_active_tab(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<(), String> {
+        let wv = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let active_id = guard
+                .active_web_tab_id
+                .as_ref()
+                .ok_or_else(|| "No active web tab to fill.".to_owned())?;
+            guard
+                .live_views
+                .get(active_id)
+                .map(|lv| lv.webview.clone())
+                .ok_or_else(|| "Active tab is not loaded.".to_owned())?
+        };
+
+        let user_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_owned());
+        let pass_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_owned());
+        let script = format!(
+            r#"(() => {{
+  const username = {user_json};
+  const password = {pass_json};
+  const setVal = (el, val) => {{
+    if (!el || val === undefined || val === null) return false;
+    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (proto && proto.set) {{
+      proto.set.call(el, val);
+    }} else {{
+      el.value = val;
+    }}
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return true;
+  }};
+  const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+  const passInput = Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible);
+  let userInput = null;
+  if (passInput && passInput.form) {{
+    userInput = Array.from(passInput.form.querySelectorAll('input[type="email"], input[type="text"], input[name*="user" i], input[name*="mail" i], input:not([type])')).find(el => isVisible(el) && el !== passInput);
+  }}
+  if (!userInput) {{
+    userInput = Array.from(document.querySelectorAll('input[type="email"], input[autocomplete="username"], input[name*="user" i], input[name*="email" i], input[name*="login" i], input[type="text"]')).find(isVisible);
+  }}
+  if (userInput && username) setVal(userInput, username);
+  if (passInput && password) {{
+    setVal(passInput, password);
+    passInput.focus();
+  }} else if (userInput) {{
+    userInput.focus();
+  }}
+}})();"#,
+            user_json = user_json,
+            pass_json = pass_json
+        );
+
+        wv.eval(&script)
+            .map_err(|e| format!("Failed to fill credentials: {}", e))
+    }
+
+    fn get_live_webview(&self, tab_id: &str) -> Option<Webview> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lv = guard.live_views.get_mut(tab_id)?;
+        lv.last_active_at = Instant::now();
+        Some(lv.webview.clone())
+    }
+
+    fn create_child_webview(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        tab_id: &str,
+        url_str: &str,
+        session_id: &str,
+        bounds: ContentBounds,
+        overlay: bool,
+    ) -> Result<(), String> {
+        let main_win = app
+            .get_window("main")
+            .ok_or_else(|| "Main window not found.".to_owned())?;
+
+        let parsed =
+            Url::parse(url_str).map_err(|e| format!("Invalid URL '{}': {}", url_str, e))?;
+        let label = format!("site-{}", Uuid::new_v4().simple());
+
+        let tab_id_nav = tab_id.to_owned();
+        let mgr_nav = Arc::clone(self);
+        let app_nav = app.clone();
+
+        let tab_id_title = tab_id.to_owned();
+        let mgr_title = Arc::clone(self);
+        let app_title = app.clone();
+
+        let tab_id_pop = tab_id.to_owned();
+        let app_pop = app.clone();
+
+        let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+            .on_page_load(move |_wv, payload| {
+                if payload.event() == PageLoadEvent::Finished {
+                    let url = payload.url().to_string();
+                    let favicon_url = derive_favicon_url(payload.url());
+                    if let Ok(mut guard) = mgr_nav.inner.lock() {
+                        if let Some(lv) = guard.live_views.get_mut(&tab_id_nav) {
+                            lv.url = url.clone();
+                        }
+                        if let Some(tab) =
+                            guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id_nav)
+                        {
+                            tab.url = url.clone();
+                            tab.hibernated = false;
+                            if favicon_url.is_some() {
+                                tab.favicon_url = favicon_url.clone();
+                            }
+                            if tab.title.is_empty() || tab.title == "New Tab" {
+                                if let Some(host) = payload.url().host_str() {
+                                    tab.title = host.to_owned();
+                                }
+                            }
+                        }
+                    }
+                    let _ = app_nav.emit(
+                        "tab-navigated",
+                        TabNavigatedEvent {
+                            tab_id: tab_id_nav.clone(),
+                            url,
+                            favicon_url,
+                        },
+                    );
+                }
+            })
+            .on_document_title_changed(move |_wv, title| {
+                let clean = title.trim();
+                if clean.is_empty() {
+                    return;
+                }
+                if let Ok(mut guard) = mgr_title.inner.lock() {
+                    if let Some(tab) =
+                        guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id_title)
+                    {
+                        tab.title = clean.to_owned();
+                    }
+                }
+                let _ = app_title.emit(
+                    "tab-title-changed",
+                    TabTitleChangedEvent {
+                        tab_id: tab_id_title.clone(),
+                        title: clean.to_owned(),
+                    },
+                );
+            })
+            .on_new_window(move |url, _features| {
+                let scheme = url.scheme();
+                if scheme == "http" || scheme == "https" {
+                    let _ = app_pop.emit(
+                        "open-url-in-new-tab",
+                        OpenUrlInNewTabEvent {
+                            source_tab_id: tab_id_pop.clone(),
+                            url: url.to_string(),
+                        },
+                    );
+                    NewWindowResponse::Deny
+                } else {
+                    NewWindowResponse::Allow
+                }
+            });
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let session_dir = self.app_data_dir.join("sessions").join(sanitize_id(session_id));
+            let _ = std::fs::create_dir_all(&session_dir);
+            builder = builder.data_directory(session_dir);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let uuid = Uuid::parse_str(session_id)
+                .unwrap_or_else(|_| Uuid::new_v5(&Uuid::NAMESPACE_OID, session_id.as_bytes()));
+            builder = builder.data_store_identifier(*uuid.as_bytes());
+        }
+
+        let resolved = main_win
+            .inner_size()
+            .ok()
+            .and_then(|inner| compute_physical_rect(inner.width, inner.height, bounds));
+        let (pos, size, should_show) = match resolved {
+            Some((p, s)) if !overlay => (
+                p,
+                PhysicalSize::new(s.width.max(1), s.height.max(1)),
+                true,
+            ),
+            Some((p, s)) => (
+                p,
+                PhysicalSize::new(s.width.max(100), s.height.max(100)),
+                false,
+            ),
+            None => (
+                PhysicalPosition::new(bounds.x.round() as i32, bounds.y.round() as i32),
+                PhysicalSize::new(100, 100),
+                false,
+            ),
+        };
+        let webview = main_win
+            .add_child(builder, pos, size)
+            .map_err(|e| format!("Failed to create browser view: {}", e))?;
+
+        if !should_show {
+            let _ = webview.hide();
+        } else {
+            let _ = webview.show();
+        }
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.live_views.insert(
+                tab_id.to_owned(),
+                LiveTabView {
+                    session_id: session_id.to_owned(),
+                    url: url_str.to_owned(),
+                    webview,
+                    last_active_at: Instant::now(),
+                },
+            );
+            if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.url = url_str.to_owned();
+                tab.hibernated = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn apply_webview_bounds(wv: &Webview, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+    let _ = wv.set_bounds(Rect {
+        position: pos.into(),
+        size: size.into(),
+    });
+}
+
+fn compute_physical_rect(
+    inner_w: u32,
+    inner_h: u32,
+    bounds: ContentBounds,
+) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    if inner_w == 0 || inner_h == 0 || bounds.width <= 0.0 || bounds.height <= 0.0 {
+        return None;
+    }
+
+    if bounds.viewport_width > 0.0 && bounds.viewport_height > 0.0 {
+        let sx = inner_w as f64 / bounds.viewport_width;
+        let sy = inner_h as f64 / bounds.viewport_height;
+        let px = (bounds.x * sx).round().clamp(0.0, inner_w as f64) as i32;
+        let py = (bounds.y * sy).round().clamp(0.0, inner_h as f64) as i32;
+        let right = ((bounds.x + bounds.width) * sx)
+            .round()
+            .clamp(px as f64, inner_w as f64) as i32;
+        let bottom = ((bounds.y + bounds.height) * sy)
+            .round()
+            .clamp(py as f64, inner_h as f64) as i32;
+        let pw = (right - px).max(0) as u32;
+        let ph = (bottom - py).max(0) as u32;
+        if pw == 0 || ph == 0 {
+            return None;
+        }
+        Some((PhysicalPosition::new(px, py), PhysicalSize::new(pw, ph)))
+    } else {
+        let px = bounds.x.round().clamp(0.0, inner_w as f64) as i32;
+        let py = bounds.y.round().clamp(0.0, inner_h as f64) as i32;
+        let right = (bounds.x + bounds.width)
+            .round()
+            .clamp(px as f64, inner_w as f64) as i32;
+        let bottom = (bounds.y + bounds.height)
+            .round()
+            .clamp(py as f64, inner_h as f64) as i32;
+        let pw = (right - px).max(0) as u32;
+        let ph = (bottom - py).max(0) as u32;
+        if pw == 0 || ph == 0 {
+            return None;
+        }
+        Some((PhysicalPosition::new(px, py), PhysicalSize::new(pw, ph)))
+    }
+}
+
+fn sanitize_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn derive_favicon_url(url: &Url) -> Option<String> {
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = url.host_str()?;
+    let port_part = url.port().map(|p| format!(":{}", p)).unwrap_or_default();
+    Some(format!("{}://{}{}/favicon.ico", scheme, host, port_part))
+}
+
+pub fn normalize_user_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Empty URL.".to_owned());
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        Url::parse(trimmed).map_err(|e| format!("Invalid URL: {}", e))?;
+        return Ok(trimmed.to_owned());
+    }
+    if !trimmed.contains(' ') && (trimmed.contains('.') || trimmed.starts_with("localhost")) {
+        let candidate = format!("https://{}", trimmed);
+        if Url::parse(&candidate).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    let encoded: String = url::form_urlencoded::byte_serialize(trimmed.as_bytes()).collect();
+    Ok(format!("https://duckduckgo.com/?q={}", encoded))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_urls_and_queries() {
+        assert_eq!(normalize_user_url("https://example.com").unwrap(), "https://example.com");
+        assert_eq!(normalize_user_url("github.com/openai").unwrap(), "https://github.com/openai");
+        assert_eq!(normalize_user_url("tauri v2 docs").unwrap(), "https://duckduckgo.com/?q=tauri+v2+docs");
+    }
+
+    #[test]
+    fn computes_exact_physical_rect_100_dpi() {
+        let bounds = ContentBounds {
+            x: 224.0,
+            y: 82.0,
+            width: 976.0,
+            height: 718.0,
+            viewport_width: 1200.0,
+            viewport_height: 800.0,
+        };
+        let (pos, size) = compute_physical_rect(1200, 800, bounds).unwrap();
+        assert_eq!(pos, PhysicalPosition::new(224, 82));
+        assert_eq!(size, PhysicalSize::new(976, 718));
+    }
+
+    #[test]
+    fn computes_exact_physical_rect_scaled_dpi_and_text_scale() {
+        // Simulates 125% Display DPI + 110% Windows TextScaleFactor:
+        // physical inner size = 1500x1000, CSS viewport = 1090.909x727.272
+        let vw = 1500.0 / (1.25 * 1.1);
+        let vh = 1000.0 / (1.25 * 1.1);
+        let bounds = ContentBounds {
+            x: 224.0,
+            y: 82.0,
+            width: vw - 224.0,
+            height: vh - 82.0,
+            viewport_width: vw,
+            viewport_height: vh,
+        };
+        let (pos, size) = compute_physical_rect(1500, 1000, bounds).unwrap();
+        assert_eq!(pos.x, (224.0 * 1.375_f64).round() as i32);
+        assert_eq!(pos.y, (82.0 * 1.375_f64).round() as i32);
+        assert_eq!(pos.x + size.width as i32, 1500);
+        assert_eq!(pos.y + size.height as i32, 1000);
+    }
+}

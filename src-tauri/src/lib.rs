@@ -1,0 +1,393 @@
+mod state;
+mod types;
+mod vault;
+mod webview_manager;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, WebviewWindow, WindowEvent};
+
+use crate::state::{
+    delete_note_file, import_custom_icon, read_custom_icon_data_url, read_note_file,
+    resolve_app_data_dir, write_note_file,
+};
+use crate::types::{AppStatePayload, ContentBounds};
+use crate::vault::VaultManager;
+use crate::webview_manager::BrowserManager;
+
+struct RuntimeState {
+    browser: Arc<BrowserManager>,
+    is_quitting: Arc<AtomicBool>,
+}
+
+#[tauri::command]
+fn get_platform() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
+}
+
+#[tauri::command]
+fn load_app_state(state: State<'_, RuntimeState>) -> AppStatePayload {
+    state.browser.get_state()
+}
+
+#[tauri::command]
+async fn save_app_state(
+    state: State<'_, RuntimeState>,
+    payload: AppStatePayload,
+) -> Result<(), String> {
+    state.browser.save_state(payload)
+}
+
+#[tauri::command]
+async fn sync_viewport(
+    state: State<'_, RuntimeState>,
+    bounds: ContentBounds,
+) -> Result<(), String> {
+    state.browser.sync_viewport(bounds);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_overlay_active(state: State<'_, RuntimeState>, active: bool) -> Result<(), String> {
+    state.browser.set_overlay_active(active);
+    Ok(())
+}
+
+#[tauri::command]
+async fn activate_web_tab(
+    app: AppHandle,
+    state: State<'_, RuntimeState>,
+    tab_id: String,
+    url: String,
+    session_id: String,
+) -> Result<(), String> {
+    state
+        .browser
+        .activate_web_tab(&app, &tab_id, &url, &session_id)
+}
+
+#[tauri::command]
+async fn navigate_tab(
+    app: AppHandle,
+    state: State<'_, RuntimeState>,
+    tab_id: String,
+    url: String,
+    session_id: String,
+) -> Result<String, String> {
+    state.browser.navigate_tab(&app, &tab_id, &url, &session_id)
+}
+
+#[tauri::command]
+async fn deactivate_web_views(state: State<'_, RuntimeState>) -> Result<(), String> {
+    state.browser.deactivate_web_views();
+    Ok(())
+}
+
+#[tauri::command]
+async fn tab_go_back(state: State<'_, RuntimeState>, tab_id: String) -> Result<(), String> {
+    state.browser.tab_go_back(&tab_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn tab_go_forward(state: State<'_, RuntimeState>, tab_id: String) -> Result<(), String> {
+    state.browser.tab_go_forward(&tab_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn tab_reload(state: State<'_, RuntimeState>, tab_id: String) -> Result<(), String> {
+    state.browser.tab_reload(&tab_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn tab_set_zoom(
+    state: State<'_, RuntimeState>,
+    tab_id: String,
+    factor: f64,
+) -> Result<(), String> {
+    state.browser.tab_set_zoom(&tab_id, factor)
+}
+
+#[tauri::command]
+async fn hibernate_tab(state: State<'_, RuntimeState>, tab_id: String) -> Result<(), String> {
+    state.browser.hibernate_tab(&tab_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn hibernate_all_inactive(state: State<'_, RuntimeState>) -> Result<Vec<String>, String> {
+    Ok(state.browser.hibernate_all_inactive())
+}
+
+#[tauri::command]
+fn read_note(state: State<'_, RuntimeState>, tab_id: String) -> Result<String, String> {
+    read_note_file(state.browser.data_dir(), &tab_id)
+}
+
+#[tauri::command]
+fn write_note(
+    state: State<'_, RuntimeState>,
+    tab_id: String,
+    content: String,
+) -> Result<(), String> {
+    write_note_file(state.browser.data_dir(), &tab_id, &content)
+}
+
+#[tauri::command]
+fn delete_note(state: State<'_, RuntimeState>, tab_id: String) {
+    delete_note_file(state.browser.data_dir(), &tab_id);
+}
+
+#[tauri::command]
+fn import_icon_file(state: State<'_, RuntimeState>, file_path: String) -> Result<String, String> {
+    import_custom_icon(state.browser.data_dir(), Path::new(&file_path))
+}
+
+#[tauri::command]
+fn read_custom_icon(state: State<'_, RuntimeState>, file_name: String) -> Result<String, String> {
+    read_custom_icon_data_url(state.browser.data_dir(), &file_name)
+}
+
+#[tauri::command]
+fn set_theme_source(window: WebviewWindow, source: String) -> Result<(), String> {
+    let theme = match source.as_str() {
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
+    };
+    window
+        .set_theme(theme)
+        .map_err(|e| format!("Failed to set theme: {}", e))
+}
+
+#[tauri::command]
+fn set_shell_zoom(
+    window: WebviewWindow,
+    state: State<'_, RuntimeState>,
+    factor: f64,
+) -> Result<(), String> {
+    let clamped = factor.clamp(0.5, 2.5);
+    window
+        .set_zoom(clamped)
+        .map_err(|e| format!("Failed to set zoom factor: {}", e))?;
+    state.browser.set_shell_zoom(clamped);
+    Ok(())
+}
+
+#[tauri::command]
+async fn vault_fill_login(
+    runtime: State<'_, RuntimeState>,
+    vault: State<'_, VaultManager>,
+    entry_id: String,
+) -> Result<(), String> {
+    let (username, password) = vault.get_entry_credentials(&entry_id)?;
+    runtime
+        .browser
+        .fill_credentials_in_active_tab(&username, &password)
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(st) = app.try_state::<RuntimeState>() {
+        st.browser.set_window_visible(true);
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("window-restored", ());
+}
+
+fn setup_tray(app: &AppHandle) -> Result<(), String> {
+    let show_item = MenuItem::with_id(app, "tray-show", "Open SiteSangam", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let hibernate_item = MenuItem::with_id(
+        app,
+        "tray-hibernate",
+        "Hibernate Inactive Tabs",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let lock_vault_item = MenuItem::with_id(app, "tray-lock", "Lock Vault", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let sep = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let quit_item = MenuItem::with_id(app, "tray-quit", "Quit SiteSangam", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+
+    let menu = Menu::with_items(
+        app,
+        &[&show_item, &hibernate_item, &lock_vault_item, &sep, &quit_item],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .tooltip("SiteSangam")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray-show" => show_main_window(app),
+            "tray-hibernate" => {
+                if let Some(st) = app.try_state::<RuntimeState>() {
+                    st.browser.hibernate_all_inactive();
+                }
+            }
+            "tray-lock" => {
+                if let Some(vm) = app.try_state::<VaultManager>() {
+                    vm.lock_with_reason(app, "user");
+                }
+            }
+            "tray-quit" => {
+                if let Some(st) = app.try_state::<RuntimeState>() {
+                    st.is_quitting.store(true, Ordering::SeqCst);
+                    st.browser.shutdown();
+                }
+                if let Some(vm) = app.try_state::<VaultManager>() {
+                    vm.lock_with_reason(app, "system");
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let vault_manager = VaultManager::new();
+    let is_quitting = Arc::new(AtomicBool::new(false));
+    let is_quitting_setup = Arc::clone(&is_quitting);
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(vault_manager)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let app_data_dir = resolve_app_data_dir(&handle);
+            let browser = BrowserManager::new(app_data_dir);
+            browser.attach_app_handle(handle.clone());
+
+            app.manage(RuntimeState {
+                browser,
+                is_quitting: Arc::clone(&is_quitting_setup),
+            });
+
+            if let Err(err) = setup_tray(&handle) {
+                eprintln!("Warning: tray icon initialization failed: {}", err);
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                if window.label() == "main" {
+                    let app = window.app_handle();
+                    if let Some(st) = app.try_state::<RuntimeState>() {
+                        if !st.is_quitting.load(Ordering::SeqCst) && st.browser.is_close_to_tray() {
+                            api.prevent_close();
+                            st.browser.set_window_visible(false);
+                            let _ = window.hide();
+                            return;
+                        }
+                        st.browser.shutdown();
+                    }
+                }
+            }
+            WindowEvent::Resized(_) => {
+                if window.label() == "main" {
+                    let app = window.app_handle();
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    if let Some(st) = app.try_state::<RuntimeState>() {
+                        st.browser.set_window_visible(!minimized);
+                    }
+                    if minimized {
+                        if let Some(vm) = app.try_state::<VaultManager>() {
+                            vm.lock_with_reason(app, "minimized");
+                        }
+                    }
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if window.label() == "main" {
+                    let _ = window.app_handle().emit("window-restored", ());
+                }
+            }
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_platform,
+            load_app_state,
+            save_app_state,
+            sync_viewport,
+            set_overlay_active,
+            activate_web_tab,
+            navigate_tab,
+            deactivate_web_views,
+            tab_go_back,
+            tab_go_forward,
+            tab_reload,
+            tab_set_zoom,
+            hibernate_tab,
+            hibernate_all_inactive,
+            read_note,
+            write_note,
+            delete_note,
+            import_icon_file,
+            read_custom_icon,
+            set_theme_source,
+            set_shell_zoom,
+            vault_fill_login,
+            vault::vault_status,
+            vault::vault_create,
+            vault::vault_unlock,
+            vault::vault_lock,
+            vault::vault_list,
+            vault::vault_add,
+            vault::vault_update,
+            vault::vault_remove,
+            vault::vault_change_master,
+            vault::vault_copy_secret,
+            vault::vault_touch,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building SiteSangam Tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(vm) = app_handle.try_state::<VaultManager>() {
+                vm.lock_with_reason(app_handle, "system");
+            }
+            if let Some(st) = app_handle.try_state::<RuntimeState>() {
+                st.browser.shutdown();
+            }
+        }
+    });
+}

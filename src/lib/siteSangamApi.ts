@@ -1,0 +1,160 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
+
+import type {
+  AppStatePayload,
+  ContentBounds,
+  OpenUrlInNewTabEvent,
+  TabNavigatedEvent,
+  TabTitleChangedEvent,
+  ThemePreference,
+  VaultEntryInput,
+  VaultResult,
+  VaultStatus,
+} from '../../shared/types';
+
+const ZOOM_STORAGE_KEY = 'sitesangam.zoom.v1';
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 2.5;
+const ZOOM_STEP = 0.1;
+
+function clampZoom(value: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
+}
+
+function loadSavedZoom(): number {
+  try {
+    const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY);
+    if (!raw) return 1.0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampZoom(parsed) : 1.0;
+  } catch {
+    return 1.0;
+  }
+}
+
+function safeListen<T>(eventName: string, handler: (payload: T) => void): () => void {
+  let cancelled = false;
+  let unlisten: UnlistenFn | null = null;
+  void listen<T>(eventName, (event) => {
+    if (!cancelled) handler(event.payload);
+  }).then((fn) => {
+    if (cancelled) fn();
+    else unlisten = fn;
+  });
+  return () => {
+    cancelled = true;
+    if (unlisten) {
+      unlisten();
+      unlisten = null;
+    }
+  };
+}
+
+let zoomInstalled = false;
+
+export function installShellZoomShortcuts(onZoomChanged?: (zoom: number) => void): void {
+  if (zoomInstalled) return;
+  zoomInstalled = true;
+
+  let current = loadSavedZoom();
+  if (Math.abs(current - 1.0) > 0.001) {
+    void invoke('set_shell_zoom', { factor: current }).catch(() => {});
+  }
+
+  const apply = (next: number) => {
+    current = clampZoom(next);
+    try {
+      window.localStorage.setItem(ZOOM_STORAGE_KEY, String(current));
+    } catch {
+      // ignore storage errors
+    }
+    void invoke('set_shell_zoom', { factor: current }).catch(() => {});
+    onZoomChanged?.(current);
+  };
+
+  window.addEventListener(
+    'keydown',
+    (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        apply(current + ZOOM_STEP);
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        apply(current - ZOOM_STEP);
+      } else if (e.key === '0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        apply(1.0);
+      }
+    },
+    { capture: true }
+  );
+}
+
+export const siteSangamApi = {
+  getPlatform: () => invoke<string>('get_platform'),
+  loadAppState: () => invoke<AppStatePayload>('load_app_state'),
+  saveAppState: (payload: AppStatePayload) => invoke<void>('save_app_state', { payload }),
+  syncViewport: (bounds: ContentBounds) => invoke<void>('sync_viewport', { bounds }),
+  setOverlayActive: (active: boolean) => invoke<void>('set_overlay_active', { active }),
+  activateWebTab: (tabId: string, url: string, sessionId: string) =>
+    invoke<void>('activate_web_tab', { tabId, url, sessionId }),
+  navigateTab: (tabId: string, url: string, sessionId: string) =>
+    invoke<string>('navigate_tab', { tabId, url, sessionId }),
+  deactivateWebViews: () => invoke<void>('deactivate_web_views'),
+  tabGoBack: (tabId: string) => invoke<void>('tab_go_back', { tabId }),
+  tabGoForward: (tabId: string) => invoke<void>('tab_go_forward', { tabId }),
+  tabReload: (tabId: string) => invoke<void>('tab_reload', { tabId }),
+  tabSetZoom: (tabId: string, factor: number) =>
+    invoke<void>('tab_set_zoom', { tabId, factor }),
+  hibernateTab: (tabId: string) => invoke<void>('hibernate_tab', { tabId }),
+  hibernateAllInactive: () => invoke<string[]>('hibernate_all_inactive'),
+
+  readNote: (tabId: string) => invoke<string>('read_note', { tabId }),
+  writeNote: (tabId: string, content: string) => invoke<void>('write_note', { tabId, content }),
+  deleteNote: (tabId: string) => invoke<void>('delete_note', { tabId }),
+
+  async pickAndImportIcon(): Promise<string | null> {
+    const selected = await open({
+      multiple: false,
+      title: 'Choose Custom Icon Image',
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'svg', 'ico'] }],
+    });
+    if (!selected || Array.isArray(selected)) return null;
+    return invoke<string>('import_icon_file', { filePath: selected });
+  },
+  readCustomIcon: (fileName: string) => invoke<string>('read_custom_icon', { fileName }),
+  setThemeSource: (source: ThemePreference) => invoke<void>('set_theme_source', { source }),
+
+  onTabNavigated: (cb: (ev: TabNavigatedEvent) => void) =>
+    safeListen<TabNavigatedEvent>('tab-navigated', cb),
+  onTabTitleChanged: (cb: (ev: TabTitleChangedEvent) => void) =>
+    safeListen<TabTitleChangedEvent>('tab-title-changed', cb),
+  onTabsHibernated: (cb: (tabIds: string[]) => void) =>
+    safeListen<string[]>('tabs-hibernated', cb),
+  onOpenUrlInNewTab: (cb: (ev: OpenUrlInNewTabEvent) => void) =>
+    safeListen<OpenUrlInNewTabEvent>('open-url-in-new-tab', cb),
+  onWindowRestored: (cb: () => void) => safeListen<void>('window-restored', () => cb()),
+
+  vault: {
+    status: () => invoke<VaultStatus>('vault_status'),
+    create: (masterPassword: string) => invoke<VaultResult>('vault_create', { masterPassword }),
+    unlock: (masterPassword: string) => invoke<VaultResult>('vault_unlock', { masterPassword }),
+    lock: () => invoke<void>('vault_lock'),
+    list: () => invoke<VaultResult>('vault_list'),
+    add: (entry: VaultEntryInput) => invoke<VaultResult>('vault_add', { entry }),
+    update: (id: string, entry: VaultEntryInput) =>
+      invoke<VaultResult>('vault_update', { id, entry }),
+    remove: (id: string) => invoke<VaultResult>('vault_remove', { id }),
+    changeMaster: (current: string, next: string) =>
+      invoke<VaultResult>('vault_change_master', { current, next }),
+    copySecret: (text: string) => invoke<void>('vault_copy_secret', { text }),
+    fillLogin: (entryId: string) => invoke<void>('vault_fill_login', { entryId }),
+    touch: () => {
+      void invoke<void>('vault_touch').catch(() => {});
+    },
+    onLocked: (cb: (reason: string) => void) => safeListen<string>('vault-locked', cb),
+  },
+};
