@@ -55,6 +55,8 @@ export interface AppSettings {
   blockAds: boolean;
   /** Host names where ads are not blocked. */
   adAllowedSites: string[];
+  /** Folder for downloaded files. Empty means the system Downloads folder. */
+  downloadDir: string;
 }
 
 export interface AppStatePayload {
@@ -99,6 +101,29 @@ export interface TabNavigatedEvent {
 export interface TabTitleChangedEvent {
   tabId: string;
   title: string;
+}
+
+/** Sent when a download starts (no `success`) and again when it ends. */
+export interface DownloadNotice {
+  /** Unique download ID. Pairs a start with its finish. */
+  id: string;
+  fileName: string;
+  success?: boolean;
+  path?: string;
+  bytesReceived?: number;
+  totalBytes?: number;
+  error?: string;
+}
+
+export interface DownloadProgressEvent {
+  id: string;
+  bytesReceived: number;
+  totalBytes?: number;
+}
+
+export interface CloseDownloadTabEvent {
+  tabId: string;
+  returnToTabId?: string;
 }
 
 export interface OpenUrlInNewTabEvent {

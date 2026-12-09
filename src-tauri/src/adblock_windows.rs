@@ -11,8 +11,15 @@ use windows_core::{w, Interface, PWSTR};
 
 use crate::adblock::AdBlocker;
 
-pub fn attach(platform: &PlatformWebview, blocker: Arc<AdBlocker>, initial_url: String) {
-    if let Err(err) = unsafe { register(platform, blocker, initial_url) } {
+/// `on_navigate` runs each time the page starts a top-level navigation, including ones that
+/// turn into a download.
+pub fn attach(
+    platform: &PlatformWebview,
+    blocker: Arc<AdBlocker>,
+    initial_url: String,
+    on_navigate: Box<dyn Fn()>,
+) {
+    if let Err(err) = unsafe { register(platform, blocker, initial_url, on_navigate) } {
         eprintln!("Warning: ad blocking is unavailable for this tab: {}", err);
     }
 }
@@ -21,20 +28,25 @@ unsafe fn register(
     platform: &PlatformWebview,
     blocker: Arc<AdBlocker>,
     initial_url: String,
+    on_navigate: Box<dyn Fn()>,
 ) -> windows_core::Result<()> {
     let webview = platform.controller().CoreWebView2()?;
     let environment = platform.environment();
     let mut token = 0;
 
-    // The address of the page being shown. Raised for the top-level page only, not for frames.
-    let page = Rc::new(RefCell::new(initial_url));
-    let page_on_navigate = Rc::clone(&page);
+    // Tracks the latest pending top-level navigation without overwriting the committed page URL.
+    let pending_nav: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let pending_on_nav = Rc::clone(&pending_nav);
     webview.add_NavigationStarting(
         &NavigationStartingEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args {
                 let mut uri = PWSTR::null();
                 args.Uri(&mut uri)?;
-                *page_on_navigate.borrow_mut() = take_pwstr(uri);
+                let uri = take_pwstr(uri);
+                if uri != "about:blank" {
+                    *pending_on_nav.borrow_mut() = Some(uri);
+                    on_navigate();
+                }
             }
             Ok(())
         })),
@@ -52,8 +64,9 @@ unsafe fn register(
             .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
     }
 
+    let webview_for_req = webview.clone();
     webview.add_WebResourceRequested(
-        &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else {
                 return Ok(());
             };
@@ -65,13 +78,57 @@ unsafe fn register(
                 return Ok(());
             }
 
+            let source_url = {
+                let wv = sender.as_ref().unwrap_or(&webview_for_req);
+                let mut src = PWSTR::null();
+                if wv.Source(&mut src).is_ok() {
+                    let s = take_pwstr(src);
+                    if !s.is_empty() && s != "about:blank" {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            let page_url = source_url
+                .or_else(|| {
+                    pending_nav
+                        .borrow()
+                        .as_ref()
+                        .filter(|s| *s != "about:blank")
+                        .cloned()
+                })
+                .unwrap_or_else(|| initial_url.clone());
+
+            let sec_fetch_dest = request.Headers().ok().and_then(|headers| {
+                let mut val = PWSTR::null();
+                headers
+                    .GetHeader(w!("Sec-Fetch-Dest"), &mut val)
+                    .ok()
+                    .map(|()| take_pwstr(val))
+            });
+
             let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
             args.ResourceContext(&mut context)?;
-            let page_url = page.borrow().clone();
             let kind = match context {
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => {
-                    // Never block the page the user is opening, only frames inside it.
-                    if without_fragment(&uri) == without_fragment(&page_url) {
+                    // Never block top-level document navigations or HTTP download redirects.
+                    if sec_fetch_dest
+                        .as_deref()
+                        .is_some_and(|d| d.eq_ignore_ascii_case("document"))
+                    {
+                        return Ok(());
+                    }
+                    let is_top_pending = !sec_fetch_dest
+                        .as_deref()
+                        .is_some_and(|d| d.eq_ignore_ascii_case("iframe"))
+                        && pending_nav
+                            .borrow()
+                            .as_deref()
+                            .is_some_and(|p| without_fragment(&uri) == without_fragment(p));
+                    if without_fragment(&uri) == without_fragment(&page_url) || is_top_pending {
                         return Ok(());
                     }
                     "subdocument"

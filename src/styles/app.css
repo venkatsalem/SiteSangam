@@ -394,7 +394,7 @@ button:disabled {
 
 .tab-strip {
   flex: 1 1 0;
-  min-width: 140px;
+  min-width: 96px;
   height: 100%;
   display: flex;
   align-items: center;
@@ -519,7 +519,7 @@ button:disabled {
   display: flex;
   align-items: center;
   height: 100%;
-  flex: 0 1 620px;
+  flex: 0 1 560px;
   min-width: 0;
   margin-left: 4px;
   padding-left: 10px;
@@ -538,8 +538,8 @@ button:disabled {
 }
 
 .url-form {
-  flex: 1 1 auto;
-  min-width: 90px;
+  flex: 1 1 120px;
+  min-width: 64px;
   display: flex;
   align-items: center;
   background: var(--bg-surface);
@@ -625,6 +625,225 @@ button:disabled {
   min-height: 0;
   overflow: hidden;
   background: var(--bg-app);
+}
+
+/* Download notice & history button: sit at the right end of the tab bar row. */
+.download-tray {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 4px;
+}
+
+.download-chip {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 340px;
+  padding: 0 4px 0 9px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.download-chip.failed {
+  border-color: var(--danger);
+}
+
+.download-chip-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.download-chip-name {
+  min-width: 32px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.download-chip-state {
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.download-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  color: var(--accent);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.download-chip-btn:hover {
+  background: var(--bg-hover);
+}
+
+.download-chip-close {
+  width: 22px;
+  height: 22px;
+}
+
+.download-chip-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.download-chip-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.16s ease;
+}
+
+.download-chip-progress-fill.indeterminate {
+  width: 40%;
+  animation: download-indeterminate 1.15s ease-in-out infinite;
+}
+
+@keyframes download-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.download-history-btn {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.download-history-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--primary-btn-text);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+}
+
+.downloads-folder-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.downloads-folder-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.downloads-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.downloads-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.downloads-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.downloads-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.downloads-row-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.downloads-row-name {
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.downloads-row-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.downloads-row-sub.error {
+  color: var(--danger);
+}
+
+.downloads-row-progress {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-subtle);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.downloads-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* New Tab Launcher */

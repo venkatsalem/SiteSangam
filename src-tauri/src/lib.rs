@@ -3,6 +3,13 @@ mod adblock;
 mod adblock_macos;
 #[cfg(windows)]
 mod adblock_windows;
+#[cfg(windows)]
+mod devtools_windows;
+mod downloads;
+#[cfg(windows)]
+mod downloads_windows;
+#[cfg(windows)]
+mod force_download_windows;
 mod memory;
 mod state;
 mod tab_theme;
@@ -186,6 +193,67 @@ async fn pick_and_import_icon(
         Some(file) => import_custom_icon(state.browser.data_dir(), file.path()).map(Some),
         None => Ok(None),
     }
+}
+
+#[tauri::command]
+async fn pick_download_folder(window: Window) -> Result<Option<String>, String> {
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let parent = window.clone();
+    // macOS requires the dialog to be created on the main thread.
+    window
+        .run_on_main_thread(move || {
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Choose Download Folder")
+                .set_parent(&parent)
+                .pick_folder();
+            tauri::async_runtime::spawn(async move {
+                let _ = sender.send(dialog.await).await;
+            });
+        })
+        .map_err(|e| format!("Failed to open folder dialog: {}", e))?;
+
+    Ok(receiver
+        .recv()
+        .await
+        .flatten()
+        .map(|dir| dir.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn reveal_download(state: State<'_, RuntimeState>, path: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(path);
+    if !state.browser.is_known_download(&path) {
+        return Err("That file was not downloaded by SiteSangam.".to_owned());
+    }
+    downloads::reveal(&path)
+}
+
+#[tauri::command]
+fn open_download(state: State<'_, RuntimeState>, path: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(path);
+    if !state.browser.is_known_download(&path) {
+        return Err("That file was not downloaded by SiteSangam.".to_owned());
+    }
+    downloads::open(&path)
+}
+
+#[tauri::command]
+async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let (sender, mut receiver) = tauri::async_runtime::channel(1);
+        app.run_on_main_thread(move || {
+            let ok = downloads_windows::cancel_on_main_thread(&id);
+            let _ = sender.try_send(ok);
+        })
+        .map_err(|e| format!("Failed to cancel download: {}", e))?;
+        let _ = receiver.recv().await;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -408,6 +476,10 @@ pub fn run() {
             write_note,
             delete_note,
             pick_and_import_icon,
+            pick_download_folder,
+            reveal_download,
+            open_download,
+            cancel_download,
             read_custom_icon,
             set_theme_source,
             set_shell_zoom,

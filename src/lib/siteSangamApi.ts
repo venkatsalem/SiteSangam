@@ -3,7 +3,10 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 import type {
   AppStatePayload,
+  CloseDownloadTabEvent,
   ContentBounds,
+  DownloadNotice,
+  DownloadProgressEvent,
   MemoryUsage,
   OpenUrlInNewTabEvent,
   TabNavigatedEvent,
@@ -119,6 +122,10 @@ export const siteSangamApi = {
   deleteNote: (tabId: string) => invoke<void>('delete_note', { tabId }),
 
   pickAndImportIcon: () => invoke<string | null>('pick_and_import_icon'),
+  pickDownloadFolder: () => invoke<string | null>('pick_download_folder'),
+  revealDownload: (path: string) => invoke<void>('reveal_download', { path }),
+  openDownload: (path: string) => invoke<void>('open_download', { path }),
+  cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   readCustomIcon: (fileName: string) => invoke<string>('read_custom_icon', { fileName }),
   setThemeSource: (source: ThemePreference) => invoke<void>('set_theme_source', { source }),
 
@@ -130,6 +137,14 @@ export const siteSangamApi = {
     safeListen<string[]>('tabs-hibernated', cb),
   onOpenUrlInNewTab: (cb: (ev: OpenUrlInNewTabEvent) => void) =>
     safeListen<OpenUrlInNewTabEvent>('open-url-in-new-tab', cb),
+  onDownloadStarted: (cb: (ev: DownloadNotice) => void) =>
+    safeListen<DownloadNotice>('download-started', cb),
+  onDownloadProgress: (cb: (ev: DownloadProgressEvent) => void) =>
+    safeListen<DownloadProgressEvent>('download-progress', cb),
+  onDownloadFinished: (cb: (ev: DownloadNotice) => void) =>
+    safeListen<DownloadNotice>('download-finished', cb),
+  onCloseDownloadOnlyTab: (cb: (ev: CloseDownloadTabEvent) => void) =>
+    safeListen<CloseDownloadTabEvent>('close-download-only-tab', cb),
   onWindowRestored: (cb: () => void) => safeListen<void>('window-restored', () => cb()),
 
   vault: {

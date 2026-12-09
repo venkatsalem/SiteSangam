@@ -12,7 +12,7 @@ pub fn apply(webview: &Webview, theme: ThemePreference) {
 /// WebView2 only offers a preference for a whole profile, which every tab of a session shares.
 /// The DevTools media emulation is per view.
 #[cfg(windows)]
-fn apply_native(platform: &tauri::webview::PlatformWebview, theme: ThemePreference) {
+pub(crate) fn apply_native(platform: &tauri::webview::PlatformWebview, theme: ThemePreference) {
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     use windows_core::w;
 

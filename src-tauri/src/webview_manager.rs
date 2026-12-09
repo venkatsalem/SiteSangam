@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(not(windows))]
+use tauri::webview::DownloadEvent;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewUrl};
 use url::Url;
@@ -15,16 +17,25 @@ use crate::adblock::AdBlocker;
 use crate::adblock_macos;
 #[cfg(windows)]
 use crate::adblock_windows;
+use crate::downloads::{self, DownloadTracker};
+#[cfg(windows)]
+use crate::downloads_windows;
+#[cfg(windows)]
+use crate::force_download_windows;
 use crate::memory;
 
 use crate::state::{load_persisted_state, save_persisted_state};
 use crate::tab_theme;
 use crate::types::{
-    AppStatePayload, ContentBounds, MemoryUsage, OpenUrlInNewTabEvent, SessionMemory, TabKind,
-    TabNavigatedEvent, TabTitleChangedEvent, ThemePreference,
+    AppStatePayload, CloseDownloadTabEvent, ContentBounds, DownloadNotice, MemoryUsage,
+    OpenUrlInNewTabEvent, SessionMemory, TabKind, TabNavigatedEvent, TabTitleChangedEvent,
+    ThemePreference,
 };
 
 const HIBERNATE_CHECK_INTERVAL_SECS: u64 = 15;
+/// How long an unfinished page load keeps a background tab from hibernating.
+const MAX_LOAD_GRACE: Duration = Duration::from_secs(30 * 60);
+const NEW_TAB_SOURCE_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PhysicalInsets {
@@ -35,12 +46,28 @@ struct PhysicalInsets {
 }
 
 struct LiveTabView {
+    label: String,
     session_id: String,
     url: String,
     webview: Webview,
     last_active_at: Instant,
     /// The theme override currently applied to the view.
     theme: ThemePreference,
+    /// Set while a page load has started but not finished. A link that turns into a download
+    /// can leave a load open until the file is done.
+    loading_since: Option<Instant>,
+    /// Downloads this view has started and not finished.
+    active_downloads: u32,
+    /// Source tab ID if this view was opened via `target="_blank"` or `window.open`.
+    opened_from_tab_id: Option<String>,
+    /// True once a non-blank document finishes loading in this view.
+    has_committed_document: bool,
+}
+
+/// Hidden WebView kept alive after its tab closed or hibernated so an active download finishes.
+struct DrainingTabView {
+    webview: Webview,
+    active_downloads: u32,
 }
 
 struct BrowserRuntimeInner {
@@ -52,6 +79,28 @@ struct BrowserRuntimeInner {
     shell_zoom: f64,
     active_web_tab_id: Option<String>,
     live_views: HashMap<String, LiveTabView>,
+    draining_views: HashMap<String, DrainingTabView>,
+    pending_new_tab_sources: Vec<(String, String, Instant)>,
+}
+
+impl BrowserRuntimeInner {
+    /// Whether this view was replaced or closed and only lives on to finish a download.
+    /// Nothing it reports may change its old tab.
+    fn is_retired_view(&self, tab_id: &str, label: &str) -> bool {
+        self.draining_views.contains_key(label)
+            || self.live_views.get(tab_id).is_some_and(|lv| lv.label != label)
+    }
+}
+
+/// Hides a view that is kept for a download and unloads its page, so nothing keeps playing.
+fn quiet_view(webview: &Webview) {
+    let _ = webview.hide();
+    #[cfg(windows)]
+    let _ = webview.with_webview(|platform| downloads_windows::unload_page(&platform));
+    #[cfg(not(windows))]
+    if let Ok(blank) = Url::parse("about:blank") {
+        let _ = webview.navigate(blank);
+    }
 }
 
 pub struct BrowserManager {
@@ -60,6 +109,7 @@ pub struct BrowserManager {
     app_handle: Arc<Mutex<Option<AppHandle>>>,
     shutdown: Arc<AtomicBool>,
     ad_blocker: Arc<AdBlocker>,
+    downloads: DownloadTracker,
 }
 
 impl BrowserManager {
@@ -88,15 +138,281 @@ impl BrowserManager {
                 window_visible: true,
                 active_web_tab_id: None,
                 live_views: HashMap::new(),
+                draining_views: HashMap::new(),
+                pending_new_tab_sources: Vec::new(),
             })),
             app_data_dir,
             app_handle: Arc::new(Mutex::new(None)),
             shutdown: Arc::new(AtomicBool::new(false)),
             ad_blocker,
+            downloads: DownloadTracker::default(),
         });
 
         Self::spawn_hibernation_loop(&mgr);
         mgr
+    }
+
+    /// Whether a path is a file this app downloaded. Only those may be revealed or opened.
+    pub fn is_known_download(&self, path: &std::path::Path) -> bool {
+        self.downloads.is_known(path)
+    }
+
+    fn download_dir_setting(&self) -> String {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.app_state.settings.download_dir.clone()
+    }
+
+    pub fn reserve_download_destination(
+        &self,
+        proposed: &Path,
+        preferred_name: Option<&str>,
+    ) -> (String, PathBuf) {
+        let dir = self.download_dir_setting();
+        self.downloads
+            .reserve_destination(&dir, proposed, preferred_name)
+    }
+
+    /// Windows reports a download only once headers/path resolve, so the start of every
+    /// navigation counts as activity that keeps the tab from hibernating.
+    #[cfg(windows)]
+    fn mark_loading(&self, tab_id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lv) = guard.live_views.get_mut(tab_id) {
+            lv.loading_since = Some(Instant::now());
+        }
+    }
+
+    fn record_pending_new_tab_source(&self, url: &str, source_tab_id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        guard
+            .pending_new_tab_sources
+            .retain(|(_, _, ts)| now.duration_since(*ts) < NEW_TAB_SOURCE_TTL);
+        guard
+            .pending_new_tab_sources
+            .push((url.to_owned(), source_tab_id.to_owned(), now));
+    }
+
+    fn take_pending_new_tab_source(&self, url: &str) -> Option<String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        guard
+            .pending_new_tab_sources
+            .retain(|(_, _, ts)| now.duration_since(*ts) < NEW_TAB_SOURCE_TTL);
+        let pos = guard
+            .pending_new_tab_sources
+            .iter()
+            .position(|(u, _, _)| u == url);
+        pos.map(|idx| guard.pending_new_tab_sources.remove(idx).1)
+    }
+
+    fn retire_view(
+        guard: &mut BrowserRuntimeInner,
+        lv: LiveTabView,
+    ) -> (Option<Webview>, Option<Webview>) {
+        if lv.active_downloads > 0 {
+            let hide = lv.webview.clone();
+            guard.draining_views.insert(
+                lv.label,
+                DrainingTabView {
+                    webview: lv.webview,
+                    active_downloads: lv.active_downloads,
+                },
+            );
+            (None, Some(hide))
+        } else {
+            (Some(lv.webview), None)
+        }
+    }
+
+    pub fn on_download_started(
+        &self,
+        app: &AppHandle,
+        tab_id: &str,
+        view_label: &str,
+        id: &str,
+        target: &Path,
+        bytes_received: u64,
+        total_bytes: Option<u64>,
+    ) {
+        let mut hide_wv: Option<Webview> = None;
+        let mut close_tab_event: Option<CloseDownloadTabEvent> = None;
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(dv) = guard.draining_views.get_mut(view_label) {
+                dv.active_downloads += 1;
+            } else if let Some(lv) = guard.live_views.get_mut(tab_id) {
+                if lv.label == view_label {
+                    lv.active_downloads += 1;
+                    if lv.opened_from_tab_id.is_some() && !lv.has_committed_document {
+                        if let Some(lv) = guard.live_views.remove(tab_id) {
+                            if guard.active_web_tab_id.as_deref() == Some(tab_id) {
+                                guard.active_web_tab_id = None;
+                            }
+                            hide_wv = Some(lv.webview.clone());
+                            close_tab_event = Some(CloseDownloadTabEvent {
+                                tab_id: tab_id.to_owned(),
+                                return_to_tab_id: lv.opened_from_tab_id.clone(),
+                            });
+                            guard.draining_views.insert(
+                                lv.label,
+                                DrainingTabView {
+                                    webview: lv.webview,
+                                    active_downloads: lv.active_downloads,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(wv) = hide_wv {
+            quiet_view(&wv);
+        }
+        if let Some(ev) = close_tab_event {
+            let _ = app.emit("close-download-only-tab", ev);
+        }
+
+        let _ = app.emit(
+            "download-started",
+            DownloadNotice {
+                id: id.to_owned(),
+                file_name: downloads::file_name_of(target),
+                success: None,
+                path: None,
+                bytes_received: Some(bytes_received),
+                total_bytes,
+                error: None,
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_download_finished(
+        &self,
+        app: &AppHandle,
+        tab_id: &str,
+        view_label: &str,
+        id: &str,
+        reported_path: Option<PathBuf>,
+        success: bool,
+        bytes_received: u64,
+        total_bytes: Option<u64>,
+        error: Option<String>,
+    ) {
+        let saved = self.downloads.ended(id, reported_path, success);
+        let mut close_wv: Option<Webview> = None;
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(dv) = guard.draining_views.get_mut(view_label) {
+                dv.active_downloads = dv.active_downloads.saturating_sub(1);
+                if dv.active_downloads == 0 {
+                    close_wv = guard.draining_views.remove(view_label).map(|d| d.webview);
+                }
+            } else if let Some(lv) = guard.live_views.get_mut(tab_id) {
+                if lv.label == view_label {
+                    lv.active_downloads = lv.active_downloads.saturating_sub(1);
+                    lv.loading_since = None;
+                }
+            }
+        }
+
+        if let Some(wv) = close_wv {
+            let _ = wv.close();
+        }
+
+        let _ = app.emit(
+            "download-finished",
+            DownloadNotice {
+                id: id.to_owned(),
+                file_name: saved
+                    .as_deref()
+                    .map(downloads::file_name_of)
+                    .unwrap_or_default(),
+                success: Some(success),
+                path: if success {
+                    saved.map(|p| p.to_string_lossy().into_owned())
+                } else {
+                    None
+                },
+                bytes_received: Some(bytes_received),
+                total_bytes,
+                error,
+            },
+        );
+    }
+
+    #[cfg(not(windows))]
+    fn on_download_fallback(
+        &self,
+        app: &AppHandle,
+        tab_id: &str,
+        view_label: &str,
+        event: DownloadEvent<'_>,
+    ) -> bool {
+        match event {
+            DownloadEvent::Requested { url, destination } => {
+                let (id, target) = self.reserve_download_destination(destination, None);
+                let url_str = url.to_string();
+                self.downloads.record_url_mapping(&url_str, &id, &target);
+                *destination = target.clone();
+                self.on_download_started(app, tab_id, view_label, &id, &target, 0, None);
+                true
+            }
+            DownloadEvent::Finished { url, path, success } => {
+                let url_str = url.to_string();
+                let (id, saved) = self.downloads.ended_by_url(&url_str, path, success);
+                let mut close_wv: Option<Webview> = None;
+
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(dv) = guard.draining_views.get_mut(view_label) {
+                        dv.active_downloads = dv.active_downloads.saturating_sub(1);
+                        if dv.active_downloads == 0 {
+                            close_wv = guard.draining_views.remove(view_label).map(|d| d.webview);
+                        }
+                    } else if let Some(lv) = guard.live_views.get_mut(tab_id) {
+                        if lv.label == view_label {
+                            lv.active_downloads = lv.active_downloads.saturating_sub(1);
+                            lv.loading_since = None;
+                        }
+                    }
+                }
+
+                if let Some(wv) = close_wv {
+                    let _ = wv.close();
+                }
+
+                let _ = app.emit(
+                    "download-finished",
+                    DownloadNotice {
+                        id,
+                        file_name: saved
+                            .as_deref()
+                            .map(downloads::file_name_of)
+                            .unwrap_or_default(),
+                        success: Some(success),
+                        path: if success {
+                            saved.map(|p| p.to_string_lossy().into_owned())
+                        } else {
+                            None
+                        },
+                        bytes_received: None,
+                        total_bytes: None,
+                        error: if success {
+                            None
+                        } else {
+                            Some("Download failed".to_owned())
+                        },
+                    },
+                );
+                true
+            }
+            _ => true,
+        }
     }
 
     pub fn attach_app_handle(self: &Arc<Self>, app: AppHandle) {
@@ -157,6 +473,17 @@ impl BrowserManager {
 
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        let to_close: Vec<Webview> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .draining_views
+                .drain()
+                .map(|(_, dv)| dv.webview)
+                .collect()
+        };
+        for wv in to_close {
+            let _ = wv.close();
+        }
     }
 
     pub fn data_dir(&self) -> &PathBuf {
@@ -294,9 +621,13 @@ impl BrowserManager {
 
     pub fn save_state(self: &Arc<Self>, mut next_state: AppStatePayload) -> Result<(), String> {
         let mut stale_views: Vec<Webview> = Vec::new();
+        let mut hide_views: Vec<Webview> = Vec::new();
         let mut theme_changes: Vec<(Webview, ThemePreference)> = Vec::new();
+        let mut download_dir_views: Option<(String, Vec<Webview>)> = None;
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let download_dir_changed =
+                guard.app_state.settings.download_dir != next_state.settings.download_dir;
             let mut valid_ids = HashSet::new();
             for tab in &mut next_state.tabs {
                 valid_ids.insert(tab.id.clone());
@@ -330,7 +661,13 @@ impl BrowserManager {
 
             for id in remove_keys {
                 if let Some(lv) = guard.live_views.remove(&id) {
-                    stale_views.push(lv.webview);
+                    let (to_close, to_hide) = Self::retire_view(&mut guard, lv);
+                    if let Some(wv) = to_close {
+                        stale_views.push(wv);
+                    }
+                    if let Some(wv) = to_hide {
+                        hide_views.push(wv);
+                    }
                 }
                 if guard.active_web_tab_id.as_deref() == Some(id.as_str()) {
                     guard.active_web_tab_id = None;
@@ -346,15 +683,35 @@ impl BrowserManager {
                 }
             }
 
+            if download_dir_changed {
+                let views: Vec<Webview> =
+                    guard.live_views.values().map(|lv| lv.webview.clone()).collect();
+                download_dir_views = Some((next_state.settings.download_dir.clone(), views));
+            }
+
             guard.app_state = next_state.clone();
         }
 
+        for wv in hide_views {
+            quiet_view(&wv);
+        }
         for wv in stale_views {
             let _ = wv.close();
         }
         for (wv, theme) in theme_changes {
             tab_theme::apply(&wv, theme);
         }
+        #[cfg(windows)]
+        if let Some((dir, views)) = download_dir_views {
+            for wv in views {
+                let dir_clone = dir.clone();
+                let _ = wv.with_webview(move |platform| {
+                    downloads_windows::apply_default_folder(&platform, &dir_clone);
+                });
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = download_dir_views;
         if self.ad_blocker.configure(
             next_state.settings.block_ads,
             &next_state.settings.ad_allowed_sites,
@@ -444,6 +801,12 @@ impl BrowserManager {
                     if lv.last_active_at.elapsed() < threshold {
                         return None;
                     }
+                    // Closing the view would cancel a file that is still arriving.
+                    if lv.active_downloads > 0
+                        || lv.loading_since.is_some_and(|t| t.elapsed() < MAX_LOAD_GRACE)
+                    {
+                        return None;
+                    }
                     let keep_awake = guard
                         .app_state
                         .tabs
@@ -491,7 +854,9 @@ impl BrowserManager {
     }
 
     pub fn hibernate_all_inactive(&self) -> Vec<String> {
-        let mut to_close: Vec<(String, Webview)> = Vec::new();
+        let mut to_close: Vec<Webview> = Vec::new();
+        let mut to_hide: Vec<Webview> = Vec::new();
+        let mut hibernated_ids: Vec<String> = Vec::new();
         let snapshot_to_save: Option<AppStatePayload>;
 
         {
@@ -503,30 +868,48 @@ impl BrowserManager {
             };
             let candidates: Vec<String> = guard
                 .live_views
-                .keys()
-                .filter(|id| active_id.as_deref() != Some(id.as_str()))
-                .cloned()
+                .iter()
+                .filter_map(|(id, lv)| {
+                    if active_id.as_deref() == Some(id.as_str()) {
+                        return None;
+                    }
+                    if lv.active_downloads > 0
+                        || lv.loading_since.is_some_and(|t| t.elapsed() < MAX_LOAD_GRACE)
+                    {
+                        return None;
+                    }
+                    Some(id.clone())
+                })
                 .collect();
             for tab_id in candidates {
                 if guard.active_web_tab_id.as_deref() == Some(tab_id.as_str()) {
                     guard.active_web_tab_id = None;
                 }
                 if let Some(lv) = guard.live_views.remove(&tab_id) {
-                    to_close.push((tab_id.clone(), lv.webview));
+                    hibernated_ids.push(tab_id.clone());
+                    let (close_wv, hide_wv) = Self::retire_view(&mut guard, lv);
+                    if let Some(wv) = close_wv {
+                        to_close.push(wv);
+                    }
+                    if let Some(wv) = hide_wv {
+                        to_hide.push(wv);
+                    }
                     if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
                         tab.hibernated = true;
                     }
                 }
             }
-            snapshot_to_save = if to_close.is_empty() {
+            snapshot_to_save = if hibernated_ids.is_empty() {
                 None
             } else {
                 Some(guard.app_state.clone())
             };
         }
 
-        let ids: Vec<String> = to_close.iter().map(|(id, _)| id.clone()).collect();
-        for (_, wv) in to_close {
+        for wv in to_hide {
+            quiet_view(&wv);
+        }
+        for wv in to_close {
             let _ = wv.close();
         }
         if let Some(ref st) = snapshot_to_save {
@@ -534,29 +917,35 @@ impl BrowserManager {
         }
         if let Ok(guard) = self.app_handle.lock() {
             if let Some(ref app) = *guard {
-                if !ids.is_empty() {
-                    let _ = app.emit("tabs-hibernated", ids.clone());
+                if !hibernated_ids.is_empty() {
+                    let _ = app.emit("tabs-hibernated", hibernated_ids.clone());
                 }
             }
         }
-        ids
+        hibernated_ids
     }
 
     pub fn hibernate_tab(&self, tab_id: &str) {
-        let (wv_opt, state_opt) = {
+        let (close_wv, hide_wv, state_opt) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.active_web_tab_id.as_deref() == Some(tab_id) {
                 guard.active_web_tab_id = None;
             }
-            let removed = guard.live_views.remove(tab_id);
+            let (close_wv, hide_wv) = match guard.live_views.remove(tab_id) {
+                Some(lv) => Self::retire_view(&mut guard, lv),
+                None => (None, None),
+            };
             if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
                 if !tab.url.trim().is_empty() && tab.kind == TabKind::Web {
                     tab.hibernated = true;
                 }
             }
-            (removed.map(|l| l.webview), Some(guard.app_state.clone()))
+            (close_wv, hide_wv, Some(guard.app_state.clone()))
         };
-        if let Some(wv) = wv_opt {
+        if let Some(wv) = hide_wv {
+            quiet_view(&wv);
+        }
+        if let Some(wv) = close_wv {
             let _ = wv.close();
         }
         if let Some(ref st) = state_opt {
@@ -673,7 +1062,15 @@ impl BrowserManager {
     ) -> Result<(), String> {
         let normalized_url = normalize_user_url(url_str)?;
 
-        let (prev_wv, existing_same_session, old_diff_session, bounds, insets, overlay) = {
+        let (
+            prev_wv,
+            existing_same_session,
+            old_diff_close,
+            old_diff_hide,
+            bounds,
+            insets,
+            overlay,
+        ) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let prev_id = guard.active_web_tab_id.clone();
             let prev_wv = prev_id
@@ -696,10 +1093,13 @@ impl BrowserManager {
                 }
             });
 
-            let old_diff_session = if existing.is_none() {
-                guard.live_views.remove(tab_id).map(|l| l.webview)
+            let (old_diff_close, old_diff_hide) = if existing.is_none() {
+                match guard.live_views.remove(tab_id) {
+                    Some(lv) => Self::retire_view(&mut guard, lv),
+                    None => (None, None),
+                }
             } else {
-                None
+                (None, None)
             };
 
             guard.active_web_tab_id = Some(tab_id.to_owned());
@@ -712,7 +1112,8 @@ impl BrowserManager {
             (
                 prev_wv,
                 existing,
-                old_diff_session,
+                old_diff_close,
+                old_diff_hide,
                 guard.viewport,
                 guard.physical_insets,
                 guard.overlay_active || !guard.window_visible,
@@ -722,7 +1123,10 @@ impl BrowserManager {
         if let Some(prev) = prev_wv {
             let _ = prev.hide();
         }
-        if let Some(old) = old_diff_session {
+        if let Some(old) = old_diff_hide {
+            quiet_view(&old);
+        }
+        if let Some(old) = old_diff_close {
             let _ = old.close();
         }
 
@@ -923,6 +1327,11 @@ impl BrowserManager {
         let parsed =
             Url::parse(url_str).map_err(|e| format!("Invalid URL '{}': {}", url_str, e))?;
         let label = format!("site-{}", Uuid::new_v4().simple());
+        let opened_from_tab_id = self.take_pending_new_tab_source(url_str);
+
+        let label_nav = label.clone();
+        let label_title = label.clone();
+        let label_pop = label.clone();
 
         let tab_id_nav = tab_id.to_owned();
         let mgr_nav = Arc::clone(self);
@@ -933,16 +1342,45 @@ impl BrowserManager {
         let app_title = app.clone();
 
         let tab_id_pop = tab_id.to_owned();
+        let mgr_pop = Arc::clone(self);
         let app_pop = app.clone();
 
-        let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+        #[cfg(windows)]
+        let builder_url = {
+            let _ = parsed;
+            Url::parse("about:blank").map_err(|e| e.to_string())?
+        };
+        #[cfg(not(windows))]
+        let builder_url = parsed;
+
+        let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(builder_url))
             .on_page_load(move |_wv, payload| {
+                let raw_url = payload.url().as_str();
+                if raw_url == "about:blank" {
+                    return;
+                }
+                if mgr_nav
+                    .inner
+                    .lock()
+                    .is_ok_and(|g| g.is_retired_view(&tab_id_nav, &label_nav))
+                {
+                    return;
+                }
+                if payload.event() == PageLoadEvent::Started {
+                    if let Ok(mut guard) = mgr_nav.inner.lock() {
+                        if let Some(lv) = guard.live_views.get_mut(&tab_id_nav) {
+                            lv.loading_since = Some(Instant::now());
+                        }
+                    }
+                }
                 if payload.event() == PageLoadEvent::Finished {
                     let url = payload.url().to_string();
                     let favicon_url = derive_favicon_url(payload.url());
                     if let Ok(mut guard) = mgr_nav.inner.lock() {
                         if let Some(lv) = guard.live_views.get_mut(&tab_id_nav) {
                             lv.url = url.clone();
+                            lv.loading_since = None;
+                            lv.has_committed_document = true;
                         }
                         if let Some(tab) =
                             guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id_nav)
@@ -971,10 +1409,13 @@ impl BrowserManager {
             })
             .on_document_title_changed(move |_wv, title| {
                 let clean = title.trim();
-                if clean.is_empty() {
+                if clean.is_empty() || clean == "about:blank" {
                     return;
                 }
                 if let Ok(mut guard) = mgr_title.inner.lock() {
+                    if guard.is_retired_view(&tab_id_title, &label_title) {
+                        return;
+                    }
                     if let Some(tab) =
                         guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id_title)
                     {
@@ -992,16 +1433,25 @@ impl BrowserManager {
                 );
             })
             .on_new_window(move |url, features| {
+                if mgr_pop
+                    .inner
+                    .lock()
+                    .is_ok_and(|g| g.is_retired_view(&tab_id_pop, &label_pop))
+                {
+                    return NewWindowResponse::Deny;
+                }
                 let scheme = url.scheme();
                 // A popup that asks for a size is a sign-in or payment window. It has to be a
                 // real window so it can report back to the page through `window.opener`.
                 let is_popup = features.size().is_some();
                 if !is_popup && (scheme == "http" || scheme == "https") {
+                    let url_str = url.to_string();
+                    mgr_pop.record_pending_new_tab_source(&url_str, &tab_id_pop);
                     let _ = app_pop.emit(
                         "open-url-in-new-tab",
                         OpenUrlInNewTabEvent {
                             source_tab_id: tab_id_pop.clone(),
-                            url: url.to_string(),
+                            url: url_str,
                         },
                     );
                     NewWindowResponse::Deny
@@ -1009,6 +1459,17 @@ impl BrowserManager {
                     NewWindowResponse::Allow
                 }
             });
+
+        #[cfg(not(windows))]
+        {
+            let tab_id_dl = tab_id.to_owned();
+            let view_label_dl = label.clone();
+            let mgr_dl = Arc::clone(self);
+            let app_dl = app.clone();
+            builder = builder.on_download(move |_wv, event| {
+                mgr_dl.on_download_fallback(&app_dl, &tab_id_dl, &view_label_dl, event)
+            });
+        }
 
         // Tauri's own file-drop handler blocks HTML5 drag-and-drop inside pages on Windows.
         builder = builder.disable_drag_drop_handler();
@@ -1053,26 +1514,7 @@ impl BrowserManager {
             .add_child(builder, pos, size)
             .map_err(|e| format!("Failed to create browser view: {}", e))?;
 
-        #[cfg(windows)]
-        {
-            let blocker = Arc::clone(&self.ad_blocker);
-            let initial_url = url_str.to_owned();
-            let _ = webview.with_webview(move |platform| {
-                adblock_windows::attach(&platform, blocker, initial_url)
-            });
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = webview.with_webview(|platform| adblock_macos::attach(&platform));
-        }
-
-        if !should_show {
-            let _ = webview.hide();
-        } else {
-            let _ = webview.show();
-        }
-
-        let theme = {
+        let (theme, download_dir) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let mut theme = ThemePreference::System;
             if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -1083,18 +1525,82 @@ impl BrowserManager {
             guard.live_views.insert(
                 tab_id.to_owned(),
                 LiveTabView {
+                    label: label.clone(),
                     session_id: session_id.to_owned(),
                     url: url_str.to_owned(),
                     webview: webview.clone(),
                     last_active_at: Instant::now(),
                     theme,
+                    loading_since: None,
+                    active_downloads: 0,
+                    opened_from_tab_id,
+                    has_committed_document: false,
                 },
             );
-            theme
+            (theme, guard.app_state.settings.download_dir.clone())
         };
-        if theme != ThemePreference::System {
-            tab_theme::apply(&webview, theme);
+
+        if !should_show {
+            let _ = webview.hide();
+        } else {
+            let _ = webview.show();
         }
+
+        #[cfg(windows)]
+        {
+            let blocker = Arc::clone(&self.ad_blocker);
+            let initial_url = url_str.to_owned();
+            let nav_url = url_str.to_owned();
+            let mgr_win = Arc::clone(self);
+            let app_win = app.clone();
+            let tab_id_win = tab_id.to_owned();
+            let view_label_win = label;
+            let _ = webview.with_webview(move |platform| {
+                downloads_windows::apply_default_folder(&platform, &download_dir);
+                downloads_windows::attach(
+                    &platform,
+                    app_win,
+                    Arc::clone(&mgr_win),
+                    tab_id_win.clone(),
+                    view_label_win,
+                );
+                let on_navigate: Box<dyn Fn()> = Box::new(move || {
+                    mgr_win.mark_loading(&tab_id_win);
+                });
+                adblock_windows::attach(&platform, blocker, initial_url, on_navigate);
+                if theme != ThemePreference::System {
+                    tab_theme::apply_native(&platform, theme);
+                }
+                // The first page has to wait until its response can be watched.
+                match unsafe { platform.controller().CoreWebView2() } {
+                    Ok(core) => {
+                        let target = core.clone();
+                        force_download_windows::attach(&core, move || {
+                            if let Err(err) = downloads_windows::navigate(&target, &nav_url) {
+                                eprintln!("Warning: {}", err);
+                            }
+                        });
+                    }
+                    Err(err) => eprintln!("Warning: Failed to get CoreWebView2: {}", err),
+                }
+            });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = download_dir;
+            let _ = webview.with_webview(|platform| adblock_macos::attach(&platform));
+            if theme != ThemePreference::System {
+                tab_theme::apply(&webview, theme);
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = download_dir;
+            if theme != ThemePreference::System {
+                tab_theme::apply(&webview, theme);
+            }
+        }
+
         Ok(())
     }
 }

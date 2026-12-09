@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Settings, X } from 'lucide-react';
 import type { AppSettings, ThemePreference } from '../../shared/types';
+import { siteSangamApi } from '../lib/siteSangamApi';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -102,6 +103,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Default is 2 minutes to save memory and CPU.
               </span>
             </div>
+          </div>
+
+          <div className="field-group">
+            <span className="field-label">Download folder</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input
+                type="text"
+                readOnly
+                className="text-input"
+                style={{ flex: 1, minWidth: 0, userSelect: 'text' }}
+                value={settings.downloadDir}
+                placeholder="System Downloads folder (default)"
+                title={settings.downloadDir || 'System Downloads folder'}
+              />
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => {
+                  void siteSangamApi
+                    .pickDownloadFolder()
+                    .then((dir) => {
+                      if (dir) onUpdateSettings({ ...settings, downloadDir: dir });
+                    })
+                    .catch(() => {});
+                }}
+              >
+                Browse…
+              </button>
+              {settings.downloadDir && (
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => onUpdateSettings({ ...settings, downloadDir: '' })}
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Applies to every tab and workspace, starting with the next download.
+            </span>
           </div>
 
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>

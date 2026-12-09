@@ -85,6 +85,9 @@ pub struct AppSettings {
     /// Host names where ads are not blocked.
     #[serde(default)]
     pub ad_allowed_sites: Vec<String>,
+    /// Folder for downloaded files. Empty means the system Downloads folder.
+    #[serde(default)]
+    pub download_dir: String,
 }
 
 fn default_hibernate_minutes() -> u64 {
@@ -107,6 +110,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             block_ads: true,
             ad_allowed_sites: Vec::new(),
+            download_dir: String::new(),
         }
     }
 }
@@ -184,6 +188,42 @@ pub struct TabNavigatedEvent {
 pub struct TabTitleChangedEvent {
     pub tab_id: String,
     pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadNotice {
+    /// Unique download ID. Pairs a start with its finish.
+    pub id: String,
+    pub file_name: String,
+    /// Set when the download has ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_received: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgressEvent {
+    pub id: String,
+    pub bytes_received: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseDownloadTabEvent {
+    pub tab_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_to_tab_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

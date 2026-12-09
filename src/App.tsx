@@ -31,6 +31,7 @@ import { NoteView } from './components/NoteView';
 import { SessionsModal } from './components/SessionsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TabBar } from './components/TabBar';
+import { DownloadShelf, DownloadsModal, type DownloadItem } from './components/DownloadShelf';
 import { VaultModal } from './components/VaultModal';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import { installShellZoomShortcuts, siteSangamApi } from './lib/siteSangamApi';
@@ -143,6 +144,7 @@ export const App: React.FC = () => {
   const [closedNotesOpen, setClosedNotesOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [iconTarget, setIconTarget] = useState<IconTarget>(null);
   const [promptModal, setPromptModal] = useState<PromptModalState>(null);
   const [promptValue, setPromptValue] = useState('');
@@ -356,6 +358,34 @@ export const App: React.FC = () => {
       handleOpenUrlInNewTab(ev.url, ev.sourceTabId);
     });
 
+    const unsubCloseDlTab = siteSangamApi.onCloseDownloadOnlyTab((ev) => {
+      let switchedActive = false;
+      persistFunctional((prev) => {
+        const target = prev.tabs.find((t) => t.id === ev.tabId);
+        if (!target || target.pinned) return null;
+        const wsTabs = prev.tabs.filter((t) => t.workspaceId === target.workspaceId);
+        if (wsTabs.length <= 1) return null;
+        const remaining = prev.tabs.filter((t) => t.id !== ev.tabId);
+        const remainingWs = remaining.filter((t) => t.workspaceId === target.workspaceId);
+        const preferredReturn =
+          ev.returnToTabId && remainingWs.some((t) => t.id === ev.returnToTabId)
+            ? ev.returnToTabId
+            : remainingWs[remainingWs.length - 1].id;
+        return {
+          ...prev,
+          tabs: remaining,
+          workspaces: prev.workspaces.map((w) => {
+            if (w.id !== target.workspaceId || w.activeTabId !== ev.tabId) return w;
+            switchedActive = true;
+            return { ...w, activeTabId: preferredReturn };
+          }),
+        };
+      });
+      if (switchedActive) {
+        setWakeCounter((c) => c + 1);
+      }
+    });
+
     let restoreRafId: number | null = null;
     let restoreTimerId: number | null = null;
     const unsubRestored = siteSangamApi.onWindowRestored(() => {
@@ -384,10 +414,98 @@ export const App: React.FC = () => {
       unsubTitle();
       unsubHib();
       unsubNewTab();
+      unsubCloseDlTab();
       unsubRestored();
       unsubLock();
     };
   }, [handleOpenUrlInNewTab, persistFunctional, pushStageBounds]);
+
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+
+  const dismissDownload = useCallback((id: string) => {
+    setDownloads((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, toastVisible: false } : d))
+    );
+  }, []);
+
+  const removeDownload = useCallback((id: string) => {
+    setDownloads((prev) => prev.filter((d) => d.id !== id));
+  }, []);
+
+  const clearFinishedDownloads = useCallback(() => {
+    setDownloads((prev) => prev.filter((d) => d.status === 'active'));
+  }, []);
+
+  useEffect(() => {
+    const timers = new Set<number>();
+    const unsubStart = siteSangamApi.onDownloadStarted((ev) => {
+      setDownloads((prev) =>
+        [
+          ...prev.filter((d) => d.id !== ev.id),
+          {
+            id: ev.id,
+            fileName: ev.fileName,
+            status: 'active' as const,
+            bytesReceived: ev.bytesReceived,
+            totalBytes: ev.totalBytes,
+            toastVisible: true,
+            startedAt: Date.now(),
+          },
+        ].slice(-20)
+      );
+    });
+    const unsubProgress = siteSangamApi.onDownloadProgress((ev) => {
+      setDownloads((prev) =>
+        prev.map((d) =>
+          d.id === ev.id && d.status === 'active'
+            ? {
+                ...d,
+                bytesReceived: ev.bytesReceived,
+                totalBytes: ev.totalBytes ?? d.totalBytes,
+              }
+            : d
+        )
+      );
+    });
+    const unsubEnd = siteSangamApi.onDownloadFinished((ev) => {
+      const status = ev.success ? ('done' as const) : ('failed' as const);
+      setDownloads((prev) => {
+        const known = prev.find((d) => d.id === ev.id);
+        const next: DownloadItem = {
+          id: ev.id,
+          fileName: ev.fileName || known?.fileName || '',
+          status,
+          path: ev.path,
+          bytesReceived: ev.bytesReceived ?? known?.bytesReceived,
+          totalBytes: ev.totalBytes ?? known?.totalBytes,
+          error: ev.error,
+          toastVisible: true,
+          startedAt: known?.startedAt ?? Date.now(),
+        };
+        return (known ? prev.map((d) => (d.id === ev.id ? next : d)) : [...prev, next]).slice(
+          -20
+        );
+      });
+      // Hide the top-right toast after 12s while retaining the item in Recent Downloads.
+      if (ev.success) {
+        const timer = window.setTimeout(() => {
+          timers.delete(timer);
+          setDownloads((prev) =>
+            prev.map((d) =>
+              d.id === ev.id && d.status === 'done' ? { ...d, toastVisible: false } : d
+            )
+          );
+        }, 12000);
+        timers.add(timer);
+      }
+    });
+    return () => {
+      unsubStart();
+      unsubProgress();
+      unsubEnd();
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
 
   const activeWorkspace = useMemo(() => {
     if (!appState) return null;
@@ -523,6 +641,7 @@ export const App: React.FC = () => {
     closedNotesOpen ||
     memoryOpen ||
     settingsOpen ||
+    downloadsOpen ||
     iconTarget !== null ||
     promptModal !== null ||
     ctxMenu !== null;
@@ -1270,6 +1389,10 @@ export const App: React.FC = () => {
           setSettingsOpen(false);
           return;
         }
+        if (downloadsOpen) {
+          setDownloadsOpen(false);
+          return;
+        }
       }
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
@@ -1295,6 +1418,7 @@ export const App: React.FC = () => {
   }, [
     activeTab,
     closedNotesOpen,
+    downloadsOpen,
     handleCloseTab,
     handleNewTab,
     iconTarget,
@@ -1543,6 +1667,14 @@ export const App: React.FC = () => {
             </button>
           </div>
         )}
+        <DownloadShelf
+          items={downloads}
+          onDismiss={dismissDownload}
+          onReveal={(path) => void siteSangamApi.revealDownload(path).catch(showError)}
+          onOpen={(path) => void siteSangamApi.openDownload(path).catch(showError)}
+          onCancel={(id) => void siteSangamApi.cancelDownload(id).catch(showError)}
+          onOpenHistory={() => setDownloadsOpen(true)}
+        />
         </TabBar>
 
         <div className="content-stage" ref={stageRef}>
@@ -1647,6 +1779,20 @@ export const App: React.FC = () => {
           settings={appState.settings}
           onUpdateSettings={(settings: AppSettings) => scheduleSave({ ...appState, settings })}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {downloadsOpen && (
+        <DownloadsModal
+          items={downloads}
+          downloadDir={appState.settings.downloadDir}
+          onCancel={(id) => void siteSangamApi.cancelDownload(id).catch(showError)}
+          onReveal={(path) => void siteSangamApi.revealDownload(path).catch(showError)}
+          onOpen={(path) => void siteSangamApi.openDownload(path).catch(showError)}
+          onRemove={removeDownload}
+          onClearFinished={clearFinishedDownloads}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onClose={() => setDownloadsOpen(false)}
         />
       )}
 
