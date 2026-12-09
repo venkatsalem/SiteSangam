@@ -1397,8 +1397,7 @@ export const App: React.FC = () => {
           onNewTab={handleNewTab}
           onReorderTab={handleReorderTab}
           onTabContextMenu={handleTabContextMenu}
-        />
-
+        >
         {activeTab && activeTab.kind === 'web' && (
           <div className="nav-toolbar">
             <button
@@ -1500,11 +1499,13 @@ export const App: React.FC = () => {
               ) : (
                 <Moon size={13} strokeWidth={2} />
               )}
-              {activeTab.keepAwake
-                ? 'Awake'
-                : appState.settings.hibernateMinutes > 0
-                  ? `${appState.settings.hibernateMinutes}m`
-                  : 'Off'}
+              <span className="pill-label">
+                {activeTab.keepAwake
+                  ? 'Awake'
+                  : appState.settings.hibernateMinutes > 0
+                    ? `${appState.settings.hibernateMinutes}m`
+                    : 'Off'}
+              </span>
             </button>
 
             {appState.settings.blockAds && activeHost && (
@@ -1524,7 +1525,7 @@ export const App: React.FC = () => {
                 ) : (
                   <ShieldCheck size={13} strokeWidth={2} />
                 )}
-                Ads
+                <span className="pill-label">Ads</span>
               </button>
             )}
 
@@ -1538,10 +1539,11 @@ export const App: React.FC = () => {
               title="Fill or manage passwords (Ctrl/Cmd+Shift+Y)"
             >
               <Shield size={13} strokeWidth={2} />
-              Vault
+              <span className="pill-label">Vault</span>
             </button>
           </div>
         )}
+        </TabBar>
 
         <div className="content-stage" ref={stageRef}>
           {activeTab?.kind === 'note' ? (

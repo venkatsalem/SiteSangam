@@ -14,6 +14,8 @@ interface TabBarProps {
   onNewTab: () => void;
   onReorderTab: (sourceTabId: string, targetTabId: string, placeAfter: boolean) => void;
   onTabContextMenu: (e: React.MouseEvent, tab: TabItem) => void;
+  /** Rendered inline after the tab strip (the address bar), so tabs and navigation share one row. */
+  children?: React.ReactNode;
 }
 
 export const TabBar: React.FC<TabBarProps> = ({
@@ -27,6 +29,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   onNewTab,
   onReorderTab,
   onTabContextMenu,
+  children,
 }) => {
   const sessionMap = new Map(sessions.map((s) => [s.id, s]));
   const pinnedTabs = tabs.filter((t) => t.pinned);
@@ -161,6 +164,7 @@ export const TabBar: React.FC<TabBarProps> = ({
       >
         <Plus size={16} strokeWidth={2} />
       </button>
+      {children}
     </div>
   );
 };

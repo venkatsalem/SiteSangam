@@ -4,6 +4,9 @@
   --bg-app: #0d1117;
   --bg-surface: #141923;
   --bg-elevated: #1b2230;
+  /* App frame (rail, tab bar, address bar): deeper than typical dark sites so the page stands apart. */
+  --bg-chrome: #090c12;
+  --border-chrome: rgba(148, 163, 184, 0.3);
   --bg-hover: rgba(148, 163, 184, 0.11);
   --bg-selected: rgba(56, 189, 248, 0.18);
   --bg-selected-border: rgba(56, 189, 248, 0.5);
@@ -27,7 +30,10 @@
   --bg-app: #f3f5f8;
   --bg-surface: #ffffff;
   --bg-elevated: #f8fafc;
-  --bg-hover: rgba(15, 23, 42, 0.06);
+  /* App frame: cool grey so white pages stand apart. */
+  --bg-chrome: #f3f3f3;
+  --border-chrome: #dde2ea;
+  --bg-hover: rgba(15, 23, 42, 0.07);
   --bg-selected: rgba(14, 165, 233, 0.14);
   --bg-selected-border: rgba(2, 132, 199, 0.45);
   --border-subtle: rgba(15, 23, 42, 0.12);
@@ -96,8 +102,8 @@ button:disabled {
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--bg-surface);
-  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  border-right: 1px solid var(--border-chrome);
   flex-shrink: 0;
 }
 
@@ -377,17 +383,18 @@ button:disabled {
   display: flex;
   align-items: center;
   height: 40px;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-chrome);
   padding: 0 8px;
   gap: 4px;
   overflow: hidden;
   flex-shrink: 0;
+  container-type: inline-size;
 }
 
 .tab-strip {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 140px;
   height: 100%;
   display: flex;
   align-items: center;
@@ -507,19 +514,32 @@ button:disabled {
   background: var(--bg-selected);
 }
 
-/* Address / Navigation Toolbar */
+/* Address / Navigation Toolbar: lives inside the tab bar row (see TabBar children). */
 .nav-toolbar {
   display: flex;
   align-items: center;
-  height: 42px;
-  padding: 0 10px;
+  height: 100%;
+  flex: 0 1 620px;
+  min-width: 0;
+  margin-left: 4px;
+  padding-left: 10px;
   gap: 6px;
-  background: var(--bg-app);
-  border-bottom: 1px solid var(--border-subtle);
+  border-left: 1px solid var(--border-chrome);
+}
+
+.pill-label {
+  display: none;
+}
+
+@container (min-width: 1400px) {
+  .pill-label {
+    display: inline;
+  }
 }
 
 .url-form {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 90px;
   display: flex;
   align-items: center;
   background: var(--bg-surface);
@@ -550,7 +570,7 @@ button:disabled {
   align-items: center;
   gap: 6px;
   height: 30px;
-  max-width: 170px;
+  max-width: 120px;
   padding: 0 10px;
   border-radius: 6px;
   background: var(--bg-surface);
