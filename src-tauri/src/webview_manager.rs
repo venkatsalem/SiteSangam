@@ -604,14 +604,31 @@ impl BrowserManager {
             } else {
                 scale.map(|s| s * guard.shell_zoom)
             };
+
+            // On macOS the window's inner size can include a strip (the title bar) above the page,
+            // so the page is shorter than the inner size. Child web views are positioned from the
+            // top of the inner size, so shift them down by that strip or they cover the tab row.
+            // This must read the DOM-reported viewport height *before* it is overwritten below.
+            let top_offset = if cfg!(target_os = "macos") {
+                match (inner, factor) {
+                    (Some(sz), Some(factor)) => {
+                        macos_title_strip(sz.height, bounds.viewport_height, factor)
+                    }
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+
             if let (Some(sz), Some(factor)) = (inner, factor) {
                 bounds = with_viewport_from_factor(bounds, sz.width, sz.height, factor);
             }
             guard.viewport = bounds;
 
             let computed = inner.and_then(|sz| {
-                let rect = compute_physical_rect(sz.width, sz.height, bounds)?;
-                let (pos, size) = rect;
+                let (mut pos, size) = compute_physical_rect(sz.width, sz.height, bounds)?;
+                pos.y += top_offset;
+                let rect = (pos, size);
                 guard.physical_insets = Some(PhysicalInsets {
                     left: pos.x,
                     top: pos.y,
@@ -1111,6 +1128,24 @@ fn compute_rect_from_insets(
     Some((PhysicalPosition::new(left, top), PhysicalSize::new(pw, ph)))
 }
 
+/// Height in physical pixels of a strip (macOS title bar) that sits above the page inside the
+/// window's inner size: `inner_h` minus the page's own height (`viewport_height` CSS px).
+///
+/// Returns 0 unless the strip is plausibly a title bar. A gap under 4 CSS px is rounding noise
+/// (`clientHeight` is an integer, and zoom is fractional); a gap over 120 CSS px or a negative
+/// one means the DOM measurement is stale or unrelated (e.g. mid-resize), so it is ignored.
+fn macos_title_strip(inner_h: u32, viewport_height: f64, factor: f64) -> i32 {
+    if viewport_height <= 0.0 || factor <= 0.0 {
+        return 0;
+    }
+    let gap = f64::from(inner_h) - (viewport_height * factor).round();
+    if (4.0 * factor..=120.0 * factor).contains(&gap) {
+        gap.round() as i32
+    } else {
+        0
+    }
+}
+
 /// Sets the CSS viewport size to what the window holds at `factor` physical pixels per CSS pixel.
 fn with_viewport_from_factor(
     mut bounds: ContentBounds,
@@ -1276,6 +1311,24 @@ mod tests {
         assert_eq!(pos.y, (82.0 * 1.375_f64).round() as i32);
         assert_eq!(pos.x + size.width as i32, 1500);
         assert_eq!(pos.y + size.height as i32, 1000);
+    }
+
+    #[test]
+    fn macos_title_strip_detects_title_bar_and_ignores_noise() {
+        // Retina (2x): 56 physical px strip above an 800 CSS px page in a 1656 px inner height.
+        assert_eq!(macos_title_strip(1656, 800.0, 2.0), 56);
+        // Fractional zoom: rounding noise of a couple of px is not a title bar.
+        assert_eq!(macos_title_strip(1602, 800.0, 2.0), 0);
+        assert_eq!(macos_title_strip(1600, 800.0, 2.0), 0);
+        // Page taller than the window (stale / mid-resize measurement).
+        assert_eq!(macos_title_strip(1500, 800.0, 2.0), 0);
+        // Implausibly large gap is ignored.
+        assert_eq!(macos_title_strip(2000, 800.0, 2.0), 0);
+        // Missing measurements.
+        assert_eq!(macos_title_strip(1656, 0.0, 2.0), 0);
+        assert_eq!(macos_title_strip(1656, 800.0, 0.0), 0);
+        // 1x display.
+        assert_eq!(macos_title_strip(828, 800.0, 1.0), 28);
     }
 
     #[test]
