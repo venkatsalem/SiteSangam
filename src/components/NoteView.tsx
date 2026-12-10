@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import {
@@ -22,6 +23,8 @@ interface NoteViewProps {
   title: string;
   onRenameTitle: (nextTitle: string) => void;
   onOpenLink: (url: string) => void;
+  /** Element in the tab bar row that holds the note's title and edit buttons. */
+  headerSlot: HTMLElement | null;
 }
 
 export const NoteView: React.FC<NoteViewProps> = ({
@@ -29,6 +32,7 @@ export const NoteView: React.FC<NoteViewProps> = ({
   title,
   onRenameTitle,
   onOpenLink,
+  headerSlot,
 }) => {
   const [savedContent, setSavedContent] = useState('');
   const [draftContent, setDraftContent] = useState('');
@@ -152,94 +156,96 @@ export const NoteView: React.FC<NoteViewProps> = ({
     return DOMPurify.sanitize(rawHtml);
   }, [savedContent]);
 
-  return (
-    <div className="note-view">
-      <div className="note-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-          {isEditing ? (
+  // Shown in the tab bar row, where web tabs have their address bar.
+  const header = (
+    <>
+      <div className="url-form note-title-field">
+        {isEditing ? (
+          <>
+            <Pencil size={12} style={{ flexShrink: 0 }} />
             <input
               type="text"
-              className="text-input"
-              style={{ maxWidth: 320, padding: '5px 9px' }}
+              className="url-input"
               value={titleDraft}
               onChange={(e) => setTitleDraft(e.target.value)}
               placeholder="Note title..."
+              aria-label="Note title"
             />
-          ) : (
-            <strong
-              style={{
-                fontSize: 15,
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
+          </>
+        ) : (
+          <>
+            <strong className="note-title-text" title={title}>
               {title}
             </strong>
-          )}
-          <span className="note-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            {isEditing ? (
-              <>
-                <Pencil size={11} /> Editing Markdown
-              </>
-            ) : (
-              <>
-                <Lock size={11} /> Read-Only
-              </>
-            )}
+            <span className="note-badge">
+              <Lock size={11} /> Read-Only
+            </span>
+          </>
+        )}
+        {hasUnsavedChanges && (
+          <span className="note-save-state" style={{ color: 'var(--warning)' }}>
+            Unsaved
           </span>
-          {hasUnsavedChanges && (
-            <span style={{ fontSize: 11.5, color: 'var(--warning)' }}>Unsaved</span>
-          )}
-          {savedNotice && <span style={{ fontSize: 11.5, color: 'var(--success)' }}>Saved</span>}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {isEditing ? (
-            <>
-              <button
-                type="button"
-                className="secondary-btn"
-                title="Discard unsaved changes and return to Read-Only"
-                onClick={handleCancel}
-              >
-                <X size={13} />
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="secondary-btn"
-                onClick={() => void handleSave(false)}
-              >
-                <Save size={13} />
-                Save
-              </button>
-              <button
-                type="button"
-                className="primary-btn"
-                onClick={() => void handleSave(true)}
-              >
-                <Eye size={13} />
-                Done (Read-Only)
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="icon-btn note-edit-btn"
-              title="Edit Note"
-              aria-label="Edit Note"
-              onClick={() => {
-                setDraftContent(savedContent);
-                setTitleDraft(title);
-                setIsEditing(true);
-              }}
-            >
-              <Pencil size={14} strokeWidth={1.9} />
-            </button>
-          )}
-        </div>
+        )}
+        {savedNotice && (
+          <span className="note-save-state" style={{ color: 'var(--success)' }}>
+            Saved
+          </span>
+        )}
       </div>
+
+      {isEditing ? (
+        <>
+          <button
+            type="button"
+            className="toolbar-pill-btn"
+            title="Discard unsaved changes and return to Read-Only"
+            onClick={handleCancel}
+          >
+            <X size={13} />
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="toolbar-pill-btn"
+            title="Save (Ctrl/Cmd+S)"
+            onClick={() => void handleSave(false)}
+          >
+            <Save size={13} />
+            Save
+          </button>
+          <button
+            type="button"
+            className="toolbar-pill-btn active"
+            title="Save and return to Read-Only"
+            onClick={() => void handleSave(true)}
+          >
+            <Eye size={13} />
+            Done
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="toolbar-pill-btn"
+          title="Edit Note"
+          aria-label="Edit Note"
+          onClick={() => {
+            setDraftContent(savedContent);
+            setTitleDraft(title);
+            setIsEditing(true);
+          }}
+        >
+          <Pencil size={13} />
+          Edit
+        </button>
+      )}
+    </>
+  );
+
+  return (
+    <div className="note-view">
+      {headerSlot && createPortal(header, headerSlot)}
 
       {isEditing && !loading && (
         <div

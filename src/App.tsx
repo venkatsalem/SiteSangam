@@ -154,6 +154,7 @@ export const App: React.FC = () => {
     y: number;
     items: ContextMenuItem[];
   } | null>(null);
+  const [noteHeaderSlot, setNoteHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [railWidth, setRailWidth] = useState<number>(() => loadSavedRailWidth());
   const [isResizingRail, setIsResizingRail] = useState(false);
@@ -1668,6 +1669,7 @@ export const App: React.FC = () => {
             </button>
           </div>
         )}
+        {activeTab?.kind === 'note' && <div className="nav-toolbar" ref={setNoteHeaderSlot} />}
         <DownloadShelf
           items={downloads}
           onDismiss={dismissDownload}
@@ -1695,6 +1697,7 @@ export const App: React.FC = () => {
                 });
               }}
               onOpenLink={(href) => handleOpenUrlInNewTab(href, activeTab.id)}
+              headerSlot={noteHeaderSlot}
             />
           ) : activeTab && !activeTab.url.trim() ? (
             <NewTabView
