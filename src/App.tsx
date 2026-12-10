@@ -1521,6 +1521,7 @@ export const App: React.FC = () => {
           onNewTab={handleNewTab}
           onReorderTab={handleReorderTab}
           onTabContextMenu={handleTabContextMenu}
+          onShowTabList={(x, y, items) => setCtxMenu({ x, y, items })}
         >
         {activeTab && activeTab.kind === 'web' && (
           <div className="nav-toolbar">

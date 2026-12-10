@@ -401,10 +401,42 @@ button:disabled {
   gap: 4px;
   overflow-x: auto;
   overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 24px;
+  scrollbar-width: none;
 }
 
 .tab-strip::-webkit-scrollbar {
-  height: 4px;
+  height: 0;
+  width: 0;
+}
+
+/* Fade the edge that has tabs scrolled past it, so overflow is discoverable without a scrollbar. */
+.tab-strip.overflow-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px);
+  mask-image: linear-gradient(to right, transparent 0, #000 24px);
+}
+
+.tab-strip.overflow-right {
+  -webkit-mask-image: linear-gradient(to left, transparent 0, #000 24px);
+  mask-image: linear-gradient(to left, transparent 0, #000 24px);
+}
+
+.tab-strip.overflow-left.overflow-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
 }
 
 .tab-pill {
@@ -417,13 +449,18 @@ button:disabled {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
+  flex: 0 1 210px;
+  min-width: 64px;
   max-width: 210px;
-  flex-shrink: 0;
+  overflow: hidden;
   cursor: pointer;
+  container-type: inline-size;
 }
 
 .tab-pill.pinned {
+  flex-basis: 150px;
   max-width: 150px;
+  min-width: 40px;
   padding: 0 10px;
   background: var(--bg-elevated);
 }
@@ -456,10 +493,20 @@ button:disabled {
 }
 
 .tab-title {
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 12.5px;
+}
+
+/* Narrow tabs collapse to icon + close (Chrome-style) instead of squeezing text to a sliver. */
+@container (max-width: 92px) {
+  .tab-title,
+  .tab-hibernated-icon {
+    display: none;
+  }
 }
 
 .tab-close-btn {

@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Moon, Plus, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Moon, Plus, X } from 'lucide-react';
 import type { SessionProfile, TabItem } from '../../shared/types';
+import type { ContextMenuItem } from './ContextMenu';
 import { IconRenderer } from './IconRenderer';
 
 interface TabBarProps {
@@ -14,6 +15,9 @@ interface TabBarProps {
   onNewTab: () => void;
   onReorderTab: (sourceTabId: string, targetTabId: string, placeAfter: boolean) => void;
   onTabContextMenu: (e: React.MouseEvent, tab: TabItem) => void;
+  /** Opens the "All tabs" menu. The app owns it so the web page is hidden while it is open;
+   * the page is a native view that would otherwise cover the menu. */
+  onShowTabList: (x: number, y: number, items: ContextMenuItem[]) => void;
   /** Rendered inline after the tab strip (the address bar), so tabs and navigation share one row. */
   children?: React.ReactNode;
 }
@@ -29,21 +33,126 @@ export const TabBar: React.FC<TabBarProps> = ({
   onNewTab,
   onReorderTab,
   onTabContextMenu,
+  onShowTabList,
   children,
 }) => {
   const sessionMap = new Map(sessions.map((s) => [s.id, s]));
   const pinnedTabs = tabs.filter((t) => t.pinned);
   const regularTabs = tabs.filter((t) => !t.pinned);
   const activeTabRef = useRef<HTMLDivElement | null>(null);
+  const stripRef = useRef<HTMLDivElement | null>(null);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{
     tabId: string;
     position: 'before' | 'after';
   } | null>(null);
+  const [overflow, setOverflow] = useState({ left: false, right: false, hidden: 0 });
+
+  const measureOverflow = useCallback(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const scrollable = el.scrollWidth - el.clientWidth;
+    const overflowing = scrollable > 1;
+    let hidden = 0;
+    if (overflowing) {
+      const stripRect = el.getBoundingClientRect();
+      el.querySelectorAll<HTMLElement>('.tab-pill').forEach((pill) => {
+        const rect = pill.getBoundingClientRect();
+        if (rect.right <= stripRect.left + 1 || rect.left >= stripRect.right - 1) hidden += 1;
+      });
+    }
+    const next = {
+      left: overflowing && el.scrollLeft > 1,
+      right: overflowing && el.scrollLeft < scrollable - 1,
+      hidden,
+    };
+    setOverflow((prev) =>
+      prev.left === next.left && prev.right === next.right && prev.hidden === next.hidden
+        ? prev
+        : next
+    );
+  }, []);
+
+  const revealActiveTab = useCallback(() => {
+    const strip = stripRef.current;
+    const active = activeTabRef.current;
+    if (!strip || !active) return;
+    const stripRect = strip.getBoundingClientRect();
+    const rect = active.getBoundingClientRect();
+    if (rect.left < stripRect.left + 1 || rect.right > stripRect.right - 1) {
+      active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, []);
 
   useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [activeTabId]);
+    const el = stripRef.current;
+    if (!el) return;
+    let frame = 0;
+    const onScroll = () => {
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measureOverflow();
+      });
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    const observer = new ResizeObserver(() => {
+      measureOverflow();
+      revealActiveTab();
+    });
+    observer.observe(el);
+    // Tab titles/favicons change without resizing the strip, so re-measure on content changes too.
+    const mutations = new MutationObserver(() => measureOverflow());
+    mutations.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      if (frame !== 0) cancelAnimationFrame(frame);
+      observer.disconnect();
+      mutations.disconnect();
+    };
+  }, [measureOverflow, revealActiveTab]);
+
+  // Translate vertical wheel movement into horizontal tab scrolling (trackpads keep native deltaX).
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  useEffect(() => {
+    measureOverflow();
+  }, [measureOverflow, tabs.length]);
+
+  useEffect(() => {
+    revealActiveTab();
+  }, [activeTabId, revealActiveTab]);
+
+  const tabMenuItems = useMemo<ContextMenuItem[]>(() => {
+    const build = (tab: TabItem, sectionTitle?: string): ContextMenuItem => ({
+      id: tab.id,
+      label: `${tab.title || (tab.kind === 'note' ? 'Untitled Note' : 'New Tab')}${
+        tab.hibernated ? ' · sleeping' : ''
+      }`,
+      checked: tab.id === activeTabId,
+      sectionTitle,
+      onSelect: () => onSelectTab(tab.id),
+    });
+    const pinned = tabs.filter((tab) => tab.pinned);
+    const regular = tabs.filter((tab) => !tab.pinned);
+    return [
+      ...pinned.map((tab, i) => build(tab, i === 0 ? 'Pinned' : undefined)),
+      ...regular.map((tab, i) =>
+        build(tab, i === 0 ? (pinned.length > 0 ? 'Tabs' : undefined) : undefined)
+      ),
+    ];
+  }, [activeTabId, onSelectTab, tabs]);
 
   const clearDrag = () => {
     setDraggingTabId(null);
@@ -129,7 +238,11 @@ export const TabBar: React.FC<TabBarProps> = ({
           {tab.title || (tab.kind === 'note' ? 'Untitled Note' : 'New Tab')}
         </span>
         {tab.hibernated && (
-          <Moon size={11} style={{ color: 'var(--warning)', flexShrink: 0 }} />
+          <Moon
+            size={11}
+            className="tab-hibernated-icon"
+            style={{ color: 'var(--warning)', flexShrink: 0 }}
+          />
         )}
         {!tab.pinned && (
           <button
@@ -150,7 +263,20 @@ export const TabBar: React.FC<TabBarProps> = ({
 
   return (
     <div className="tab-bar" role="tablist">
-      <div className="tab-strip">
+      <div
+        ref={stripRef}
+        className={`tab-strip ${overflow.left ? 'overflow-left' : ''} ${
+          overflow.right ? 'overflow-right' : ''
+        }`}
+        onDragOver={(e) => {
+          const el = stripRef.current;
+          if (!el || draggingTabId === null) return;
+          const rect = el.getBoundingClientRect();
+          const edge = 36;
+          if (e.clientX < rect.left + edge) el.scrollLeft -= 14;
+          else if (e.clientX > rect.right - edge) el.scrollLeft += 14;
+        }}
+      >
         {pinnedTabs.map(renderTab)}
         {pinnedTabs.length > 0 && regularTabs.length > 0 && <div className="tab-divider" />}
         {regularTabs.map(renderTab)}
@@ -163,6 +289,19 @@ export const TabBar: React.FC<TabBarProps> = ({
         onClick={onNewTab}
       >
         <Plus size={16} strokeWidth={2} />
+      </button>
+      <button
+        type="button"
+        className="icon-btn tab-overflow-btn"
+        title={`All tabs${overflow.hidden > 0 ? ` — ${overflow.hidden} hidden` : ''}`}
+        aria-label="All tabs"
+        aria-haspopup="menu"
+        onClick={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          onShowTabList(Math.round(rect.left), Math.round(rect.bottom + 4), tabMenuItems);
+        }}
+      >
+        <ChevronDown size={15} strokeWidth={2.2} />
       </button>
       {children}
     </div>
