@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Moon, Plus, X } from 'lucide-react';
+import { ChevronDown, Moon, PictureInPicture2, Plus, X } from 'lucide-react';
 import type { SessionProfile, TabItem } from '../../shared/types';
 import type { ContextMenuItem } from './ContextMenu';
 import { IconRenderer } from './IconRenderer';
@@ -18,6 +18,8 @@ interface TabBarProps {
   /** Opens the "All tabs" menu. The app owns it so the web page is hidden while it is open;
    * the page is a native view that would otherwise cover the menu. */
   onShowTabList: (x: number, y: number, items: ContextMenuItem[]) => void;
+  /** Tabs currently shown in windows of their own. */
+  poppedTabIds: ReadonlySet<string>;
   /** Rendered inline after the tab strip (the address bar), so tabs and navigation share one row. */
   children?: React.ReactNode;
 }
@@ -34,6 +36,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   onReorderTab,
   onTabContextMenu,
   onShowTabList,
+  poppedTabIds,
   children,
 }) => {
   const sessionMap = new Map(sessions.map((s) => [s.id, s]));
@@ -237,6 +240,9 @@ export const TabBar: React.FC<TabBarProps> = ({
         <span className="tab-title">
           {tab.title || (tab.kind === 'note' ? 'Untitled Note' : 'New Tab')}
         </span>
+        {poppedTabIds.has(tab.id) && (
+          <PictureInPicture2 size={11} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+        )}
         {tab.hibernated && (
           <Moon
             size={11}

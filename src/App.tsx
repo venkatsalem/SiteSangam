@@ -5,6 +5,7 @@ import {
   Coffee,
   Lock,
   Moon,
+  PictureInPicture2,
   RotateCw,
   Shield,
   ShieldCheck,
@@ -508,6 +509,13 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Tabs currently shown in windows of their own.
+  const [poppedTabIds, setPoppedTabIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(
+    () => siteSangamApi.onPopoutsChanged((ids) => setPoppedTabIds(new Set(ids))),
+    []
+  );
+
   const activeWorkspace = useMemo(() => {
     if (!appState) return null;
     return (
@@ -903,6 +911,26 @@ export const App: React.FC = () => {
     [appState, activeWorkspace, archiveNoteTabs, scheduleSave]
   );
 
+  const handlePopOutTab = (tab: TabItem) => {
+    if (!appState) return;
+    const workspace = appState.workspaces.find((w) => w.id === tab.workspaceId);
+    const sessId = tab.sessionIdOverride ?? workspace?.defaultSessionId;
+    if (!sessId) return;
+    void siteSangamApi
+      .popOutTab(tab.id, tab.url, sessId)
+      .then(() => {
+        setAppState((prev) =>
+          prev
+            ? {
+                ...prev,
+                tabs: prev.tabs.map((t) => (t.id === tab.id ? { ...t, hibernated: false } : t)),
+              }
+            : prev
+        );
+      })
+      .catch(showError);
+  };
+
   const handleNavigateTab = async (tabId: string, rawUrl: string) => {
     if (!appState || !activeWorkspace) return;
     const tab = appState.tabs.find((t) => t.id === tabId);
@@ -1204,6 +1232,23 @@ export const App: React.FC = () => {
                 });
               },
             },
+            ...(tab.url.trim().length > 0
+              ? [
+                  {
+                    id: 'tab-pop-out',
+                    label: poppedTabIds.has(tab.id)
+                      ? 'Return to Main Window'
+                      : 'Pop Out to Window',
+                    onSelect: () => {
+                      if (poppedTabIds.has(tab.id)) {
+                        void siteSangamApi.dockTab(tab.id).catch(showError);
+                      } else {
+                        handlePopOutTab(tab);
+                      }
+                    },
+                  },
+                ]
+              : []),
             {
               id: 'tab-convert-note',
               label: 'Convert to Markdown Note',
@@ -1523,6 +1568,7 @@ export const App: React.FC = () => {
           onReorderTab={handleReorderTab}
           onTabContextMenu={handleTabContextMenu}
           onShowTabList={(x, y, items) => setCtxMenu({ x, y, items })}
+          poppedTabIds={poppedTabIds}
         >
         {activeTab && activeTab.kind === 'web' && (
           <div className="nav-toolbar">
@@ -1581,6 +1627,28 @@ export const App: React.FC = () => {
                 placeholder="Enter URL or search DuckDuckGo..."
               />
             </form>
+
+            <button
+              type="button"
+              className="icon-btn"
+              title={
+                poppedTabIds.has(activeTab.id)
+                  ? 'Return this tab to the main window'
+                  : 'Pop out into its own window, to share just this page'
+              }
+              aria-label="Pop out tab"
+              aria-pressed={poppedTabIds.has(activeTab.id)}
+              disabled={!activeTab.url.trim()}
+              onClick={() => {
+                if (poppedTabIds.has(activeTab.id)) {
+                  void siteSangamApi.dockTab(activeTab.id).catch(showError);
+                } else {
+                  handlePopOutTab(activeTab);
+                }
+              }}
+            >
+              <PictureInPicture2 size={15} strokeWidth={2} />
+            </button>
 
             <button
               type="button"
@@ -1707,6 +1775,35 @@ export const App: React.FC = () => {
               onNavigate={(query) => void handleNavigateTab(activeTab.id, query)}
               onConvertToNote={() => handleConvertToNote(activeTab.id)}
             />
+          ) : activeTab && poppedTabIds.has(activeTab.id) ? (
+            <div className="new-tab-stage">
+              <div className="new-tab-card" style={{ maxWidth: 440, alignItems: 'center', textAlign: 'center' }}>
+                <PictureInPicture2 size={28} style={{ color: 'var(--accent)' }} />
+                <div>
+                  <strong style={{ fontSize: 15 }}>Open in its own window</strong>
+                  <p style={{ margin: '6px 0 0', color: 'var(--text-secondary)', fontSize: 12.5 }}>
+                    To share only this page, pick the window named "{activeTab.title} — SiteSangam".
+                    Closing that window brings the tab back here.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={() => void siteSangamApi.focusPopout(activeTab.id).catch(showError)}
+                  >
+                    Show Window
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => void siteSangamApi.dockTab(activeTab.id).catch(showError)}
+                  >
+                    Bring It Back
+                  </button>
+                </div>
+              </div>
+            </div>
           ) : activeTab && activeTab.hibernated ? (
             <div className="new-tab-stage">
               <div className="new-tab-card" style={{ maxWidth: 440, alignItems: 'center', textAlign: 'center' }}>

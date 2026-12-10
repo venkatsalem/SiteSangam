@@ -30,7 +30,7 @@ use crate::state::{
 };
 use crate::types::{AppStatePayload, ContentBounds, MemoryUsage};
 use crate::vault::VaultManager;
-use crate::webview_manager::BrowserManager;
+use crate::webview_manager::{is_popout_window, BrowserManager};
 
 struct RuntimeState {
     browser: Arc<BrowserManager>,
@@ -131,6 +131,29 @@ async fn tab_set_zoom(
     factor: f64,
 ) -> Result<(), String> {
     state.browser.tab_set_zoom(&tab_id, factor)
+}
+
+#[tauri::command]
+async fn pop_out_tab(
+    app: AppHandle,
+    state: State<'_, RuntimeState>,
+    tab_id: String,
+    url: String,
+    session_id: String,
+) -> Result<(), String> {
+    state.browser.pop_out_tab(&app, &tab_id, &url, &session_id)
+}
+
+#[tauri::command]
+async fn dock_tab(state: State<'_, RuntimeState>, tab_id: String) -> Result<(), String> {
+    state.browser.dock_tab(&tab_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn focus_popout(state: State<'_, RuntimeState>, tab_id: String) -> Result<(), String> {
+    state.browser.focus_popout(&tab_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -416,6 +439,22 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } if is_popout_window(window.label()) => {
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                let label = window.label().to_owned();
+                // Moving the page waits on the event loop, so it cannot run inside this handler.
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Some(st) = app.try_state::<RuntimeState>() {
+                        st.browser.dock_window(&label);
+                    }
+                });
+            }
+            WindowEvent::Resized(size) if is_popout_window(window.label()) => {
+                if let Some(st) = window.app_handle().try_state::<RuntimeState>() {
+                    st.browser.on_popout_resized(window.label(), *size);
+                }
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "main" {
                     let app = window.app_handle();
@@ -427,6 +466,12 @@ pub fn run() {
                             return;
                         }
                         st.browser.shutdown();
+                    }
+                    // Popped-out tabs must not keep the app running without its main window.
+                    for other in app.windows().values() {
+                        if is_popout_window(other.label()) {
+                            let _ = other.destroy();
+                        }
                     }
                 }
             }
@@ -469,6 +514,9 @@ pub fn run() {
             tab_go_forward,
             tab_reload,
             tab_set_zoom,
+            pop_out_tab,
+            dock_tab,
+            focus_popout,
             hibernate_tab,
             hibernate_all_inactive,
             get_memory_usage,

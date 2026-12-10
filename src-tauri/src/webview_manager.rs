@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 #[cfg(not(windows))]
 use tauri::webview::DownloadEvent;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewUrl, Window};
 use url::Url;
 use uuid::Uuid;
 
@@ -24,6 +24,9 @@ use crate::downloads_windows;
 use crate::force_download_windows;
 use crate::memory;
 
+mod popout;
+pub use popout::is_popout_window;
+
 use crate::state::{load_persisted_state, save_persisted_state};
 use crate::tab_theme;
 use crate::types::{
@@ -36,6 +39,12 @@ const HIBERNATE_CHECK_INTERVAL_SECS: u64 = 15;
 /// How long an unfinished page load keeps a background tab from hibernating.
 const MAX_LOAD_GRACE: Duration = Duration::from_secs(30 * 60);
 const NEW_TAB_SOURCE_TTL: Duration = Duration::from_secs(30);
+/// On Windows every session is a separate WebView2 profile inside one shared browser, which uses
+/// less memory than a browser per session. Setting this to `0` goes back to a browser per session.
+/// The two modes store their data apart, so logins made in one do not appear in the other.
+const SHARED_BROWSER_ENV: &str = "SITESANGAM_SHARED_BROWSER";
+/// Folder under `sessions/` that holds the shared browser's profiles.
+const SHARED_BROWSER_FOLDER: &str = "shared-browser";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PhysicalInsets {
@@ -62,6 +71,8 @@ struct LiveTabView {
     opened_from_tab_id: Option<String>,
     /// True once a non-blank document finishes loading in this view.
     has_committed_document: bool,
+    /// The window of its own the page has been moved to, if popped out.
+    popout: Option<Window>,
 }
 
 /// Hidden WebView kept alive after its tab closed or hibernated so an active download finishes.
@@ -84,6 +95,14 @@ struct BrowserRuntimeInner {
 }
 
 impl BrowserRuntimeInner {
+    /// The selected tab's view, if it is shown inside the main window rather than popped out.
+    fn embedded_active_view(&self) -> Option<&LiveTabView> {
+        self.active_web_tab_id
+            .as_ref()
+            .and_then(|id| self.live_views.get(id))
+            .filter(|lv| lv.popout.is_none())
+    }
+
     /// Whether this view was replaced or closed and only lives on to finish a download.
     /// Nothing it reports may change its old tab.
     fn is_retired_view(&self, tab_id: &str, label: &str) -> bool {
@@ -110,6 +129,8 @@ pub struct BrowserManager {
     shutdown: Arc<AtomicBool>,
     ad_blocker: Arc<AdBlocker>,
     downloads: DownloadTracker,
+    /// Whether sessions share one browser. See `SHARED_BROWSER_ENV`.
+    shared_browser: bool,
 }
 
 impl BrowserManager {
@@ -146,6 +167,8 @@ impl BrowserManager {
             shutdown: Arc::new(AtomicBool::new(false)),
             ad_blocker,
             downloads: DownloadTracker::default(),
+            shared_browser: cfg!(windows)
+                && std::env::var_os(SHARED_BROWSER_ENV).is_none_or(|v| v != "0"),
         });
 
         Self::spawn_hibernation_loop(&mgr);
@@ -245,7 +268,10 @@ impl BrowserManager {
             } else if let Some(lv) = guard.live_views.get_mut(tab_id) {
                 if lv.label == view_label {
                     lv.active_downloads += 1;
-                    if lv.opened_from_tab_id.is_some() && !lv.has_committed_document {
+                    if lv.opened_from_tab_id.is_some()
+                        && !lv.has_committed_document
+                        && lv.popout.is_none()
+                    {
                         if let Some(lv) = guard.live_views.remove(tab_id) {
                             if guard.active_web_tab_id.as_deref() == Some(tab_id) {
                                 guard.active_web_tab_id = None;
@@ -509,7 +535,7 @@ impl BrowserManager {
             let wv = if let Some(ref id) = active_id {
                 if let Some(lv) = guard.live_views.get_mut(id) {
                     lv.last_active_at = Instant::now();
-                    if can_show {
+                    if can_show && lv.popout.is_none() {
                         Some(lv.webview.clone())
                     } else {
                         None
@@ -544,11 +570,7 @@ impl BrowserManager {
                     .and_then(|ins| compute_rect_from_insets(width, height, ins))
                     .or_else(|| compute_physical_rect(width, height, guard.viewport));
                 if let (Some(wv), Some((pos, size))) = (
-                    guard
-                        .active_web_tab_id
-                        .as_ref()
-                        .and_then(|id| guard.live_views.get(id))
-                        .map(|lv| lv.webview.clone()),
+                    guard.embedded_active_view().map(|lv| lv.webview.clone()),
                     rect,
                 ) {
                     Some((wv, pos, size, !was_visible))
@@ -580,11 +602,7 @@ impl BrowserManager {
             let visible =
                 guard.window_visible && !guard.overlay_active && guard.viewport.width > 1.0 && guard.viewport.height > 1.0;
             let wv = if visible {
-                guard
-                    .active_web_tab_id
-                    .as_ref()
-                    .and_then(|id| guard.live_views.get(id))
-                    .map(|lv| lv.webview.clone())
+                guard.embedded_active_view().map(|lv| lv.webview.clone())
             } else {
                 None
             };
@@ -624,6 +642,28 @@ impl BrowserManager {
         let mut hide_views: Vec<Webview> = Vec::new();
         let mut theme_changes: Vec<(Webview, ThemePreference)> = Vec::new();
         let mut download_dir_views: Option<(String, Vec<Webview>)> = None;
+        let mut popout_titles: Vec<(Window, String)> = Vec::new();
+
+        // A popped-out page has to be back in the main window before its tab can go away.
+        let closing_popouts: Vec<String> = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .live_views
+                .iter()
+                .filter(|(id, lv)| {
+                    lv.popout.is_some()
+                        && !next_state
+                            .tabs
+                            .iter()
+                            .any(|t| &t.id == *id && t.kind == TabKind::Web)
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in closing_popouts {
+            self.dock_tab(&id);
+        }
+
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let download_dir_changed =
@@ -680,6 +720,9 @@ impl BrowserManager {
                         lv.theme = tab.theme;
                         theme_changes.push((lv.webview.clone(), tab.theme));
                     }
+                    if let Some(window) = &lv.popout {
+                        popout_titles.push((window.clone(), popout::window_title(&tab.title)));
+                    }
                 }
             }
 
@@ -700,6 +743,9 @@ impl BrowserManager {
         }
         for (wv, theme) in theme_changes {
             tab_theme::apply(&wv, theme);
+        }
+        for (window, title) in popout_titles {
+            let _ = window.set_title(&title);
         }
         #[cfg(windows)]
         if let Some((dir, views)) = download_dir_views {
@@ -730,6 +776,8 @@ impl BrowserManager {
             .sessions
             .into_iter()
             .map(|(folder, usage)| {
+                // The shared browser's processes serve every session, so they stay one entry.
+                let shared = folder == SHARED_BROWSER_FOLDER;
                 let session_id = guard
                     .app_state
                     .sessions
@@ -740,7 +788,7 @@ impl BrowserManager {
                 let awake_tabs = guard
                     .live_views
                     .values()
-                    .filter(|lv| lv.session_id == session_id)
+                    .filter(|lv| shared || lv.session_id == session_id)
                     .count() as u32;
                 SessionMemory {
                     session_id,
@@ -796,6 +844,10 @@ impl BrowserManager {
                     // When the window is open, keep the currently focused tab awake.
                     // When hidden to tray, allow hibernating all tabs after the idle timeout.
                     if window_visible && active_id.as_deref() == Some(tab_id.as_str()) {
+                        return None;
+                    }
+                    // A page in its own window may be on screen, or being shared.
+                    if lv.popout.is_some() {
                         return None;
                     }
                     if lv.last_active_at.elapsed() < threshold {
@@ -870,7 +922,7 @@ impl BrowserManager {
                 .live_views
                 .iter()
                 .filter_map(|(id, lv)| {
-                    if active_id.as_deref() == Some(id.as_str()) {
+                    if active_id.as_deref() == Some(id.as_str()) || lv.popout.is_some() {
                         return None;
                     }
                     if lv.active_downloads > 0
@@ -926,6 +978,7 @@ impl BrowserManager {
     }
 
     pub fn hibernate_tab(&self, tab_id: &str) {
+        self.dock_tab(tab_id);
         let (close_wv, hide_wv, state_opt) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.active_web_tab_id.as_deref() == Some(tab_id) {
@@ -961,9 +1014,7 @@ impl BrowserManager {
             let insets = guard.physical_insets;
             let can_show = !active && guard.window_visible;
             guard
-                .active_web_tab_id
-                .as_ref()
-                .and_then(|id| guard.live_views.get(id))
+                .embedded_active_view()
                 .map(|lv| (can_show, lv.webview.clone(), bounds, insets))
         };
 
@@ -1034,9 +1085,7 @@ impl BrowserManager {
             let visible =
                 guard.window_visible && !guard.overlay_active && bounds.width > 1.0 && bounds.height > 1.0;
             let wv = guard
-                .active_web_tab_id
-                .as_ref()
-                .and_then(|id| guard.live_views.get(id))
+                .embedded_active_view()
                 .map(|lv| (visible, lv.webview.clone()));
             (wv, computed)
         };
@@ -1061,6 +1110,7 @@ impl BrowserManager {
         session_id: &str,
     ) -> Result<(), String> {
         let normalized_url = normalize_user_url(url_str)?;
+        self.dock_if_session_changed(tab_id, session_id);
 
         let (
             prev_wv,
@@ -1070,6 +1120,7 @@ impl BrowserManager {
             bounds,
             insets,
             overlay,
+            popped_out,
         ) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let prev_id = guard.active_web_tab_id.clone();
@@ -1079,7 +1130,7 @@ impl BrowserManager {
                 .and_then(|id| {
                     if let Some(lv) = guard.live_views.get_mut(id) {
                         lv.last_active_at = Instant::now();
-                        Some(lv.webview.clone())
+                        lv.popout.is_none().then(|| lv.webview.clone())
                     } else {
                         None
                     }
@@ -1117,6 +1168,10 @@ impl BrowserManager {
                 guard.viewport,
                 guard.physical_insets,
                 guard.overlay_active || !guard.window_visible,
+                guard
+                    .live_views
+                    .get(tab_id)
+                    .is_some_and(|lv| lv.popout.is_some()),
             )
         };
 
@@ -1128,6 +1183,11 @@ impl BrowserManager {
         }
         if let Some(old) = old_diff_close {
             let _ = old.close();
+        }
+
+        // The page is in its own window: leave it there.
+        if popped_out {
+            return Ok(());
         }
 
         if let Some(wv) = existing_same_session {
@@ -1156,7 +1216,9 @@ impl BrowserManager {
         let parsed = Url::parse(&normalized_url)
             .map_err(|e| format!("Invalid URL '{}': {}", raw_url, e))?;
 
-        let (existing, bounds, insets, can_show) = {
+        self.dock_if_session_changed(tab_id, session_id);
+
+        let (existing, bounds, insets, can_show, popped_out) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.active_web_tab_id = Some(tab_id.to_owned());
             if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -1177,11 +1239,17 @@ impl BrowserManager {
                 guard.viewport,
                 guard.physical_insets,
                 guard.window_visible && !guard.overlay_active,
+                guard
+                    .live_views
+                    .get(tab_id)
+                    .is_some_and(|lv| lv.popout.is_some()),
             )
         };
 
         if let Some(wv) = existing {
-            if can_show {
+            if popped_out {
+                // Its own window already shows it.
+            } else if can_show {
                 if let Some((pos, size)) = self.resolve_physical_bounds(bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
@@ -1205,13 +1273,27 @@ impl BrowserManager {
                 .active_web_tab_id
                 .take()
                 .and_then(|id| guard.live_views.get_mut(&id))
-                .map(|lv| {
+                .and_then(|lv| {
                     lv.last_active_at = Instant::now();
-                    lv.webview.clone()
+                    lv.popout.is_none().then(|| lv.webview.clone())
                 })
         };
         if let Some(wv) = to_hide {
             let _ = wv.hide();
+        }
+    }
+
+    /// A new session needs a new page, which starts out in the main window.
+    fn dock_if_session_changed(&self, tab_id: &str, session_id: &str) {
+        let changed = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .live_views
+                .get(tab_id)
+                .is_some_and(|lv| lv.popout.is_some() && lv.session_id != session_id)
+        };
+        if changed {
+            self.dock_tab(tab_id);
         }
     }
 
@@ -1412,17 +1494,26 @@ impl BrowserManager {
                 if clean.is_empty() || clean == "about:blank" {
                     return;
                 }
+                let mut popout_title: Option<(Window, String)> = None;
                 if let Ok(mut guard) = mgr_title.inner.lock() {
                     if guard.is_retired_view(&tab_id_title, &label_title) {
                         return;
                     }
+                    let window = guard
+                        .live_views
+                        .get(&tab_id_title)
+                        .and_then(|lv| lv.popout.clone());
                     if let Some(tab) =
                         guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id_title)
                     {
                         if !tab.custom_title {
                             tab.title = clean.to_owned();
                         }
+                        popout_title = window.map(|w| (w, popout::window_title(&tab.title)));
                     }
+                }
+                if let Some((window, title)) = popout_title {
+                    let _ = window.set_title(&title);
                 }
                 let _ = app_title.emit(
                     "tab-title-changed",
@@ -1476,16 +1567,22 @@ impl BrowserManager {
 
         #[cfg(not(target_os = "macos"))]
         {
-            let session_dir = self.app_data_dir.join("sessions").join(sanitize_id(session_id));
-            let _ = std::fs::create_dir_all(&session_dir);
-            builder = builder.data_directory(session_dir);
+            // Views with the same data folder share one browser. Within it, each profile keeps
+            // its own cookies, storage and cache.
+            let folder = if self.shared_browser {
+                builder = builder.profile_identifier(profile_id(session_id));
+                SHARED_BROWSER_FOLDER.to_owned()
+            } else {
+                sanitize_id(session_id)
+            };
+            let data_dir = self.app_data_dir.join("sessions").join(folder);
+            let _ = std::fs::create_dir_all(&data_dir);
+            builder = builder.data_directory(data_dir);
         }
 
         #[cfg(target_os = "macos")]
         {
-            let uuid = Uuid::parse_str(session_id)
-                .unwrap_or_else(|_| Uuid::new_v5(&Uuid::NAMESPACE_OID, session_id.as_bytes()));
-            builder = builder.profile_identifier(*uuid.as_bytes());
+            builder = builder.profile_identifier(profile_id(session_id));
         }
 
         let resolved = main_win.inner_size().ok().and_then(|inner| {
@@ -1535,6 +1632,7 @@ impl BrowserManager {
                     active_downloads: 0,
                     opened_from_tab_id,
                     has_committed_document: false,
+                    popout: None,
                 },
             );
             (theme, guard.app_state.settings.download_dir.clone())
@@ -1708,6 +1806,13 @@ fn compute_physical_rect(
         }
         Some((PhysicalPosition::new(px, py), PhysicalSize::new(pw, ph)))
     }
+}
+
+/// The browser profile that belongs to a session.
+fn profile_id(session_id: &str) -> [u8; 16] {
+    Uuid::parse_str(session_id)
+        .unwrap_or_else(|_| Uuid::new_v5(&Uuid::NAMESPACE_OID, session_id.as_bytes()))
+        .into_bytes()
 }
 
 fn sanitize_id(raw: &str) -> String {

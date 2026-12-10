@@ -51,6 +51,9 @@ export const MemoryReadout: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
   );
 };
 
+/** Reported instead of per-session entries when all sessions share one browser. */
+const SHARED_BROWSER_ID = 'shared-browser';
+
 interface MemoryModalProps {
   sessions: SessionProfile[];
   onClose: () => void;
@@ -63,10 +66,11 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({ sessions, onClose }) =
     ? [
         ...usage.sessions.map((entry) => {
           const profile = sessions.find((s) => s.id === entry.sessionId);
+          const shared = entry.sessionId === SHARED_BROWSER_ID;
           const tabs = `${entry.awakeTabs} awake ${entry.awakeTabs === 1 ? 'tab' : 'tabs'}`;
           return {
             key: entry.sessionId,
-            name: profile?.name ?? 'Deleted session',
+            name: shared ? 'Websites (all sessions)' : profile?.name ?? 'Deleted session',
             color: profile?.color ?? 'var(--text-muted)',
             detail: `${tabs} · ${entry.processCount} processes`,
             bytes: entry.bytes,
@@ -126,8 +130,10 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({ sessions, onClose }) =
               ))}
 
               <p className="memory-note">
-                Private memory, as in Task Manager. Updates every 2 seconds. A session that is not
-                listed has no running processes.
+                Private memory, as in Task Manager. Updates every 2 seconds.
+                {usage.sessions.some((s) => s.sessionId === SHARED_BROWSER_ID)
+                  ? ' Sessions share one browser, so memory cannot be split between them.'
+                  : ' A session that is not listed has no running processes.'}
               </p>
             </>
           )}

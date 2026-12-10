@@ -112,6 +112,10 @@ export const siteSangamApi = {
   tabReload: (tabId: string) => invoke<void>('tab_reload', { tabId }),
   tabSetZoom: (tabId: string, factor: number) =>
     invoke<void>('tab_set_zoom', { tabId, factor }),
+  popOutTab: (tabId: string, url: string, sessionId: string) =>
+    invoke<void>('pop_out_tab', { tabId, url, sessionId }),
+  dockTab: (tabId: string) => invoke<void>('dock_tab', { tabId }),
+  focusPopout: (tabId: string) => invoke<void>('focus_popout', { tabId }),
   hibernateTab: (tabId: string) => invoke<void>('hibernate_tab', { tabId }),
   hibernateAllInactive: () => invoke<string[]>('hibernate_all_inactive'),
 
@@ -145,6 +149,8 @@ export const siteSangamApi = {
     safeListen<DownloadNotice>('download-finished', cb),
   onCloseDownloadOnlyTab: (cb: (ev: CloseDownloadTabEvent) => void) =>
     safeListen<CloseDownloadTabEvent>('close-download-only-tab', cb),
+  onPopoutsChanged: (cb: (tabIds: string[]) => void) =>
+    safeListen<string[]>('popouts-changed', cb),
   onWindowRestored: (cb: () => void) => safeListen<void>('window-restored', () => cb()),
 
   vault: {
