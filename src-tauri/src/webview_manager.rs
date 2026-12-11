@@ -88,10 +88,13 @@ struct DrainingTabView {
     host: String,
 }
 
-/// What one of the app's own windows is showing: the main window, or a workspace's window.
+/// What one of the app's own windows is showing: the main window, a workspace's window, or a
+/// tab's own window.
 struct Stage {
-    /// The workspace this window is dedicated to. `None` for the main window.
+    /// The workspace this window is dedicated to. `None` for the main window and tab windows.
     workspace_id: Option<String>,
+    /// The tab this window exists for, when it is a tab's own window.
+    popout_tab_id: Option<String>,
     viewport: ContentBounds,
     physical_insets: Option<PhysicalInsets>,
     overlay_active: bool,
@@ -104,6 +107,7 @@ impl Stage {
     fn new(workspace_id: Option<String>) -> Self {
         Self {
             workspace_id,
+            popout_tab_id: None,
             viewport: ContentBounds {
                 x: 224.0,
                 y: 82.0,
@@ -119,6 +123,12 @@ impl Stage {
             shell_zoom: 1.0,
             active_web_tab_id: None,
         }
+    }
+
+    fn new_popout(tab_id: String) -> Self {
+        let mut stage = Self::new(None);
+        stage.popout_tab_id = Some(tab_id);
+        stage
     }
 
     fn can_show(&self) -> bool {
@@ -143,7 +153,11 @@ impl BrowserRuntimeInner {
             .active_web_tab_id
             .as_ref()
             .and_then(|id| self.live_views.get(id))
-            .filter(|lv| lv.popout.is_none() && lv.host == window)
+            // A page with a window of its own is shown there, not in the window it came from.
+            .filter(|lv| match &lv.popout {
+                Some(popout) => popout.label() == window,
+                None => lv.host == window,
+            })
     }
 
     /// The label of the window a workspace is shown in.
@@ -157,13 +171,18 @@ impl BrowserRuntimeInner {
     /// Whether a window may show a tab. A tab that has not been saved yet belongs to
     /// whichever window asks for it.
     fn may_show(&self, window: &str, tab_id: &str) -> bool {
-        self.stages.contains_key(window)
-            && self
-                .app_state
-                .tabs
-                .iter()
-                .find(|t| t.id == tab_id)
-                .is_none_or(|t| self.window_of_workspace(&t.workspace_id) == window)
+        let Some(stage) = self.stages.get(window) else {
+            return false;
+        };
+        // A tab's own window exists for exactly that tab.
+        if stage.popout_tab_id.as_deref() == Some(tab_id) {
+            return true;
+        }
+        self.app_state
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .is_none_or(|t| self.window_of_workspace(&t.workspace_id) == window)
     }
 
     /// Stops every window treating a tab as selected, because its page is going away.

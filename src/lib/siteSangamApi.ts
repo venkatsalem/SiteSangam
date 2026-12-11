@@ -10,6 +10,7 @@ import type {
   DownloadProgressEvent,
   MemoryUsage,
   OpenUrlInNewTabEvent,
+  PopoutWindowInfo,
   TabNavigatedEvent,
   TabTitleChangedEvent,
   ThemePreference,
@@ -19,6 +20,7 @@ import type {
 } from '../../shared/types';
 
 const WORKSPACE_WINDOW_PREFIX = 'ws-';
+const POPOUT_WINDOW_PREFIX = 'popout-';
 
 /** The workspace this window is dedicated to, or `null` in the main window. */
 export const windowWorkspaceId: string | null = (() => {
@@ -27,6 +29,9 @@ export const windowWorkspaceId: string | null = (() => {
     ? label.slice(WORKSPACE_WINDOW_PREFIX.length)
     : null;
 })();
+
+/** Whether this window holds one popped-out tab rather than the app's tabs and sidebar. */
+export const isPopoutWindow = getCurrentWindow().label.startsWith(POPOUT_WINDOW_PREFIX);
 
 const ZOOM_STORAGE_KEY = 'sitesangam.zoom.v1';
 const MIN_ZOOM = 0.5;
@@ -130,6 +135,7 @@ export const siteSangamApi = {
   dockTab: (tabId: string) => invoke<void>('dock_tab', { tabId }),
   focusPopout: (tabId: string) => invoke<void>('focus_popout', { tabId }),
   listPopouts: () => invoke<string[]>('list_popouts'),
+  popoutWindowInfo: () => invoke<PopoutWindowInfo>('popout_window_info'),
   openWorkspaceWindow: (workspaceId: string) =>
     invoke<void>('open_workspace_window', { workspaceId }),
   closeWorkspaceWindow: (workspaceId: string) =>

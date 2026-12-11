@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for SiteSangam main shell",
-  "windows": ["main", "ws-*"],
+  "windows": ["main", "ws-*", "popout-*"],
   "permissions": [
     "core:default",
     "core:window:allow-close",

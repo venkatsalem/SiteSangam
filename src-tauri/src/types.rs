@@ -196,6 +196,16 @@ pub struct TabTitleChangedEvent {
     pub title: String,
 }
 
+/// What a tab's own window needs to draw its title bar.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopoutWindowInfo {
+    pub tab_id: String,
+    pub title: String,
+    pub app_theme: ThemePreference,
+    pub workspace_theme: ThemePreference,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadNotice {

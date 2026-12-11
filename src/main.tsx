@@ -1,6 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { PopoutShell } from './components/PopoutShell';
+import { isPopoutWindow } from './lib/siteSangamApi';
 import './styles/app.css';
 
 const initialTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
@@ -21,6 +23,6 @@ for (const type of ['dragover', 'drop'] as const) {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    {isPopoutWindow ? <PopoutShell /> : <App />}
   </React.StrictMode>
 );

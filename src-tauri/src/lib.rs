@@ -32,7 +32,7 @@ use crate::state::{
     delete_note_file, import_custom_icon, read_custom_icon_data_url, read_note_file,
     resolve_app_data_dir, write_note_file,
 };
-use crate::types::{AppStatePayload, ContentBounds, MemoryUsage};
+use crate::types::{AppStatePayload, ContentBounds, MemoryUsage, PopoutWindowInfo};
 use crate::vault::VaultManager;
 use crate::webview_manager::{
     is_popout_window, is_workspace_window, BrowserManager, CLOSE_GRACE, MAIN_WINDOW,
@@ -200,6 +200,14 @@ fn list_workspace_windows(state: State<'_, RuntimeState>) -> Vec<String> {
 #[tauri::command]
 fn list_popouts(state: State<'_, RuntimeState>) -> Vec<String> {
     state.browser.popped_tab_ids()
+}
+
+#[tauri::command]
+fn popout_window_info(
+    window: Window,
+    state: State<'_, RuntimeState>,
+) -> Result<PopoutWindowInfo, String> {
+    state.browser.popout_window_info(window.label())
 }
 
 #[tauri::command]
@@ -646,7 +654,9 @@ pub fn run() {
             }
             WindowEvent::Resized(size) if is_popout_window(window.label()) => {
                 if let Some(st) = window.app_handle().try_state::<RuntimeState>() {
-                    st.browser.on_popout_resized(window.label(), *size);
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    st.browser
+                        .on_window_resized(window.label(), size.width, size.height, minimized);
                 }
             }
             WindowEvent::CloseRequested { api, .. } if is_workspace_window(window.label()) => {
@@ -706,14 +716,16 @@ pub fn run() {
                     }
                 }
             }
-            WindowEvent::ScaleFactorChanged { .. } => {
-                if window.label() == MAIN_WINDOW || is_workspace_window(window.label()) {
-                    let app = window.app_handle();
-                    if let Some(st) = app.try_state::<RuntimeState>() {
-                        st.browser.invalidate_physical_insets(window.label());
-                    }
-                    let _ = app.emit("window-restored", ());
+            WindowEvent::ScaleFactorChanged { .. }
+                if window.label() == MAIN_WINDOW
+                    || is_workspace_window(window.label())
+                    || is_popout_window(window.label()) =>
+            {
+                let app = window.app_handle();
+                if let Some(st) = app.try_state::<RuntimeState>() {
+                    st.browser.invalidate_physical_insets(window.label());
                 }
+                let _ = app.emit("window-restored", ());
             }
             _ => {}
         })
@@ -734,6 +746,7 @@ pub fn run() {
             dock_tab,
             focus_popout,
             list_popouts,
+            popout_window_info,
             open_workspace_window,
             close_workspace_window,
             focus_workspace_window,

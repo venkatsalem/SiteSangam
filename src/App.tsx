@@ -1946,12 +1946,6 @@ export const App: React.FC = () => {
                 style={{ background: activeSession?.color ?? 'var(--accent)' }}
               />
               <span className="session-chip-label">{activeSession?.name ?? 'Session'}</span>
-              {activeTab.sessionIdOverride &&
-                activeTab.sessionIdOverride !== activeWorkspace.defaultSessionId && (
-                  <span style={{ color: 'var(--accent)', fontSize: 11, flexShrink: 0 }}>
-                    (Custom)
-                  </span>
-                )}
             </button>
 
             <button

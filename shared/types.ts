@@ -107,6 +107,14 @@ export interface TabTitleChangedEvent {
   title: string;
 }
 
+/** What a tab's own window needs to draw its title bar. */
+export interface PopoutWindowInfo {
+  tabId: string;
+  title: string;
+  appTheme: ThemePreference;
+  workspaceTheme: ThemePreference;
+}
+
 /** Sent when a download starts (no `success`) and again when it ends. */
 export interface DownloadNotice {
   /** Unique download ID. Pairs a start with its finish. */
