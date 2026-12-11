@@ -60,6 +60,9 @@ pub struct TabItem {
     pub url: String,
     pub title: String,
     pub pinned: bool,
+    /// The page a pinned tab goes back to. `url` is wherever it has been navigated since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_url: Option<String>,
     pub session_id_override: Option<String>,
     pub icon: Option<IconSpec>,
     pub keep_awake: bool,

@@ -98,6 +98,7 @@ pub fn default_app_state() -> AppStatePayload {
             url: String::new(),
             title: "New Tab".to_owned(),
             pinned: false,
+            pinned_url: None,
             session_id_override: None,
             icon: None,
             keep_awake: false,
@@ -111,7 +112,23 @@ pub fn default_app_state() -> AppStatePayload {
     }
 }
 
-pub fn load_persisted_state(app_data_dir: &Path) -> AppStatePayload {
+/// Pinned tabs start on the page they were pinned at, wherever they were left.
+fn restore_pinned_tabs(tabs: &mut [TabItem]) {
+    for tab in tabs.iter_mut() {
+        if !tab.pinned || tab.kind != TabKind::Web {
+            continue;
+        }
+        match &tab.pinned_url {
+            Some(home) => tab.url = home.clone(),
+            // Pinned before the page was remembered: keep the one it is on now.
+            None if !tab.url.trim().is_empty() => tab.pinned_url = Some(tab.url.clone()),
+            None => {}
+        }
+    }
+}
+
+/// `start_workspace` is the workspace to show first, if the app was started for one.
+pub fn load_persisted_state(app_data_dir: &Path, start_workspace: Option<&str>) -> AppStatePayload {
     let path = app_data_dir.join(STATE_FILE_NAME);
     if !path.is_file() {
         let initial = default_app_state();
@@ -129,6 +146,13 @@ pub fn load_persisted_state(app_data_dir: &Path) -> AppStatePayload {
     if state.workspaces.is_empty() || state.sessions.is_empty() {
         return default_app_state();
     }
+
+    if let Some(id) = start_workspace {
+        if state.workspaces.iter().any(|w| w.id == id) {
+            state.active_workspace_id = id.to_owned();
+        }
+    }
+    restore_pinned_tabs(&mut state.tabs);
 
     // On cold launch, keep the initially active tab awake and mark background web tabs
     // hibernated so they wake lazily on selection, avoiding a startup hibernation flash.
@@ -235,4 +259,31 @@ pub fn read_custom_icon_data_url(app_data_dir: &Path, file_name: &str) -> Result
         _ => "image/png",
     };
     Ok(format!("data:{};base64,{}", mime, BASE64.encode(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(pinned: bool, url: &str, pinned_url: Option<&str>) -> TabItem {
+        let mut tab = default_app_state().tabs.remove(0);
+        tab.pinned = pinned;
+        tab.url = url.to_owned();
+        tab.pinned_url = pinned_url.map(str::to_owned);
+        tab
+    }
+
+    #[test]
+    fn pinned_tabs_return_to_their_page() {
+        let mut tabs = vec![
+            tab(true, "https://a.test/elsewhere", Some("https://a.test/")),
+            tab(true, "https://b.test/", None),
+            tab(false, "https://c.test/page", None),
+        ];
+        restore_pinned_tabs(&mut tabs);
+        assert_eq!(tabs[0].url, "https://a.test/");
+        assert_eq!(tabs[1].pinned_url.as_deref(), Some("https://b.test/"));
+        assert_eq!(tabs[2].url, "https://c.test/page");
+        assert_eq!(tabs[2].pinned_url, None);
+    }
 }

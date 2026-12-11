@@ -30,6 +30,8 @@ export interface TabItem {
   url: string;
   title: string;
   pinned: boolean;
+  /** The page a pinned tab goes back to. `url` is wherever it has been navigated since. */
+  pinnedUrl?: string | null;
   sessionIdOverride: string | null;
   icon: IconSpec | null;
   keepAwake: boolean;

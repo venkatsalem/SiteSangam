@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  ArrowRight,
   Coffee,
   Lock,
   Moon,
   PictureInPicture2,
-  RotateCw,
   Shield,
   ShieldCheck,
   ShieldOff,
@@ -31,12 +28,18 @@ import { NewTabView } from './components/NewTabView';
 import { NoteView } from './components/NoteView';
 import { SessionsModal } from './components/SessionsModal';
 import { SettingsModal } from './components/SettingsModal';
-import { TabBar } from './components/TabBar';
+import { isAwayFromPinned, TabBar } from './components/TabBar';
+import { TitleBar } from './components/TitleBar';
 import { DownloadShelf, DownloadsModal, type DownloadItem } from './components/DownloadShelf';
 import { VaultModal } from './components/VaultModal';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import { installShellZoomShortcuts, siteSangamApi, windowWorkspaceId } from './lib/siteSangamApi';
-import { setWorkspaceWindowIcon } from './lib/workspaceIcon';
+import { createWorkspaceShortcut, setWorkspaceWindowIcon } from './lib/workspaceIcon';
+
+// Windows draws no title bar for this app; macOS keeps its own.
+const isWindows = navigator.userAgent.includes('Windows');
+
+const THEME_CHOICES = ['system', 'light', 'dark'] as const;
 
 function makeId(): string {
   return crypto.randomUUID();
@@ -158,6 +161,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [noteHeaderSlot, setNoteHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [railWidth, setRailWidth] = useState<number>(() => loadSavedRailWidth());
   const [isResizingRail, setIsResizingRail] = useState(false);
 
@@ -185,6 +189,12 @@ export const App: React.FC = () => {
       setErrorToast(null);
     }, 5000);
   }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   useEffect(() => {
     return () => {
@@ -484,6 +494,16 @@ export const App: React.FC = () => {
       unsubLock();
     };
   }, [handleOpenUrlInNewTab, ownsTab, persistFunctional, pushStageBounds]);
+
+  useEffect(() => {
+    if (windowWorkspaceId) return;
+    return siteSangamApi.onShowWorkspace((id) => {
+      persistFunctional((prev) =>
+        prev.workspaces.some((w) => w.id === id) ? { ...prev, activeWorkspaceId: id } : null
+      );
+      setWakeCounter((c) => c + 1);
+    });
+  }, [persistFunctional]);
 
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
 
@@ -1061,7 +1081,8 @@ export const App: React.FC = () => {
       .catch(showError);
   };
 
-  const handleNavigateTab = async (tabId: string, rawUrl: string) => {
+  /** `repin` makes the new address the one a pinned tab goes back to. */
+  const handleNavigateTab = async (tabId: string, rawUrl: string, repin = false) => {
     if (!appState || !activeWorkspace) return;
     const tab = appState.tabs.find((t) => t.id === tabId);
     if (!tab) return;
@@ -1079,6 +1100,7 @@ export const App: React.FC = () => {
                 ...t,
                 kind: 'web',
                 url: normalized,
+                pinnedUrl: t.pinned && (repin || !t.pinnedUrl) ? normalized : t.pinnedUrl,
                 hibernated: false,
                 title:
                   t.title === 'New Tab' || !t.title ? defaultTitleFromUrl(normalized) : t.title,
@@ -1089,6 +1111,25 @@ export const App: React.FC = () => {
     } catch (err) {
       showError(err);
     }
+  };
+
+  const handleReturnToPinned = async (tab: TabItem) => {
+    const home = tab.pinnedUrl;
+    if (!home) return;
+    if (tab.id === activeTab?.id || poppedTabIds.has(tab.id)) {
+      await handleNavigateTab(tab.id, home);
+      return;
+    }
+    // A background tab is unloaded first, so that selecting it opens the pinned page.
+    await siteSangamApi.hibernateTab(tab.id).catch(() => {});
+    persistFunctional((prev) => ({
+      ...prev,
+      tabs: prev.tabs.map((t) => (t.id === tab.id ? { ...t, url: home, hibernated: false } : t)),
+      workspaces: prev.workspaces.map((w) =>
+        w.id === tab.workspaceId ? { ...w, activeTabId: tab.id } : w
+      ),
+    }));
+    setWakeCounter((c) => c + 1);
   };
 
   const handleConvertToNote = (tabId: string) => {
@@ -1103,6 +1144,7 @@ export const App: React.FC = () => {
               ...t,
               kind: 'note',
               url: '',
+              pinnedUrl: null,
               title: t.title === 'New Tab' || !t.title ? 'Notes' : t.title,
               hibernated: false,
               icon: t.icon ?? { kind: 'lucide', value: 'FileText' },
@@ -1189,7 +1231,7 @@ export const App: React.FC = () => {
     } else if (promptModal.kind === 'edit-tab-url') {
       const normalized = normalizeClientUrl(val);
       if (activeTab?.id === promptModal.tabId) {
-        void handleNavigateTab(promptModal.tabId, val);
+        void handleNavigateTab(promptModal.tabId, val, true);
       } else {
         void siteSangamApi.hibernateTab(promptModal.tabId).catch(() => {});
         scheduleSave({
@@ -1199,6 +1241,7 @@ export const App: React.FC = () => {
               ? {
                   ...t,
                   url: normalized,
+                  pinnedUrl: t.pinned ? normalized : null,
                   hibernated: true,
                   title: t.customTitle ? t.title : defaultTitleFromUrl(normalized),
                 }
@@ -1225,6 +1268,19 @@ export const App: React.FC = () => {
     setPromptModal(null);
   };
 
+  const handleCreateShortcut = async (ws: Workspace) => {
+    const color =
+      ws.icon.color ||
+      appState?.sessions.find((s) => s.id === ws.defaultSessionId)?.color ||
+      '#3b82f6';
+    try {
+      const name = await createWorkspaceShortcut(ws.id, ws.icon, color);
+      setNotice(`Added "${name}" to your desktop`);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   const handleWorkspaceContextMenu = (e: React.MouseEvent, ws: Workspace) => {
     if (!appState) return;
     const inOwnWindow = windowedIds.has(ws.id);
@@ -1245,12 +1301,25 @@ export const App: React.FC = () => {
           }
         : null;
 
+    const defaultSession = appState.sessions.find((sess) => sess.id === ws.defaultSessionId);
+    const theme = ws.theme ?? 'system';
+    const themeNames = { system: 'Same as App', light: 'Light', dark: 'Dark' };
+
     const items: ContextMenuItem[] = [
       ...(windowItem ? [windowItem] : []),
+      ...(isWindows
+        ? [
+            {
+              id: 'ws-shortcut',
+              label: 'Create Desktop Shortcut',
+              onSelect: () => void handleCreateShortcut(ws),
+            },
+          ]
+        : []),
       {
         id: 'ws-rename',
-        label: 'Rename Workspace...',
-        separatorBefore: windowItem !== null,
+        label: 'Rename...',
+        separatorBefore: windowItem !== null || isWindows,
         onSelect: () =>
           openPrompt({ kind: 'rename-workspace', workspaceId: ws.id, initialValue: ws.name }),
       },
@@ -1265,36 +1334,42 @@ export const App: React.FC = () => {
             current: ws.icon,
           }),
       },
-      ...(['system', 'light', 'dark'] as const).map((theme, idx) => ({
-        id: `ws-theme-${theme}`,
-        label: { system: 'Same as App', light: 'Light', dark: 'Dark' }[theme],
-        checked: (ws.theme ?? 'system') === theme,
-        separatorBefore: idx === 0,
-        sectionTitle: idx === 0 ? 'Theme' : undefined,
-        onSelect: () =>
-          scheduleSave({
-            ...appState,
-            workspaces: appState.workspaces.map((w) =>
-              w.id === ws.id ? { ...w, theme } : w
-            ),
-          }),
-      })),
-      ...appState.sessions.map((sess, idx) => ({
-        id: `ws-sess-${sess.id}`,
-        label: sess.name,
-        checked: ws.defaultSessionId === sess.id,
-        separatorBefore: idx === 0,
-        sectionTitle: idx === 0 ? 'Default Session' : undefined,
-        onSelect: () => {
-          scheduleSave({
-            ...appState,
-            workspaces: appState.workspaces.map((w) =>
-              w.id === ws.id ? { ...w, defaultSessionId: sess.id } : w
-            ),
-          });
-          setWakeCounter((c) => c + 1);
-        },
-      })),
+      {
+        id: 'ws-theme',
+        label: 'Theme',
+        hint: theme === 'system' ? undefined : themeNames[theme],
+        submenu: THEME_CHOICES.map((choice) => ({
+          id: `ws-theme-${choice}`,
+          label: themeNames[choice],
+          checked: theme === choice,
+          onSelect: () =>
+            scheduleSave({
+              ...appState,
+              workspaces: appState.workspaces.map((w) =>
+                w.id === ws.id ? { ...w, theme: choice } : w
+              ),
+            }),
+        })),
+      },
+      {
+        id: 'ws-session',
+        label: 'Default Session',
+        hint: defaultSession?.name,
+        submenu: appState.sessions.map((sess) => ({
+          id: `ws-sess-${sess.id}`,
+          label: sess.name,
+          checked: ws.defaultSessionId === sess.id,
+          onSelect: () => {
+            scheduleSave({
+              ...appState,
+              workspaces: appState.workspaces.map((w) =>
+                w.id === ws.id ? { ...w, defaultSessionId: sess.id } : w
+              ),
+            });
+            setWakeCounter((c) => c + 1);
+          },
+        })),
+      },
     ];
 
     if (inOwnWindow || canLeaveMain) {
@@ -1335,58 +1410,155 @@ export const App: React.FC = () => {
   const handleTabContextMenu = (e: React.MouseEvent, tab: TabItem) => {
     if (!appState || !activeWorkspace) return;
     const effectiveSessionId = tab.sessionIdOverride ?? activeWorkspace.defaultSessionId;
+    const isWeb = tab.kind === 'web';
+    const hasPage = isWeb && tab.url.trim().length > 0;
+    const isLoaded = hasPage && !tab.hibernated;
+    const awayFromPinned = isAwayFromPinned(tab);
+    const updateTab = (changes: Partial<TabItem>) =>
+      scheduleSave({
+        ...appState,
+        tabs: appState.tabs.map((t) => (t.id === tab.id ? { ...t, ...changes } : t)),
+      });
 
-    const items: ContextMenuItem[] = [
+    const themeNames = { system: 'Same as Workspace', light: 'Light', dark: 'Dark' };
+    const theme = tab.theme ?? 'system';
+    const ownSession =
+      tab.sessionIdOverride !== null
+        ? appState.sessions.find((s) => s.id === tab.sessionIdOverride)?.name
+        : undefined;
+
+    const changeIcon: ContextMenuItem = {
+      id: 'tab-icon',
+      label: 'Change Icon...',
+      onSelect: () =>
+        setIconTarget({
+          kind: 'tab',
+          tabId: tab.id,
+          title: `Tab Icon — ${tab.title || 'Tab'}`,
+          current: tab.icon,
+        }),
+    };
+
+    const sessionItems: ContextMenuItem[] = [
       {
-        id: 'tab-pin',
-        label: tab.pinned ? 'Unpin Tab' : 'Pin Tab',
+        id: 'tab-sess-default',
+        label: 'Use Workspace Default',
+        checked: tab.sessionIdOverride === null,
+        onSelect: () => handleChangeTabSession(tab.id, null),
+      },
+      ...appState.sessions.map((sess) => ({
+        id: `tab-sess-${sess.id}`,
+        label: sess.name,
+        checked: tab.sessionIdOverride !== null && effectiveSessionId === sess.id,
+        onSelect: () => handleChangeTabSession(tab.id, sess.id),
+      })),
+      {
+        id: 'tab-sess-new',
+        label: 'New Isolated Session...',
+        separatorBefore: true,
+        onSelect: () =>
+          openPrompt({
+            kind: 'new-session-for-tab',
+            tabId: tab.id,
+            initialValue: `${tab.title || 'Isolated'} Session`,
+          }),
+      },
+    ];
+
+    const sleepItems: ContextMenuItem[] = [
+      {
+        id: 'tab-hibernate',
+        label: tab.hibernated ? 'Wake Tab' : 'Hibernate Now',
         onSelect: () => {
-          scheduleSave({
-            ...appState,
-            tabs: appState.tabs.map((t) =>
-              t.id === tab.id ? { ...t, pinned: !t.pinned } : t
-            ),
-          });
+          if (tab.hibernated) {
+            handleSelectTab(tab.id);
+          } else {
+            void siteSangamApi.hibernateTab(tab.id).then(() => {
+              setAppState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      tabs: prev.tabs.map((t) =>
+                        t.id === tab.id ? { ...t, hibernated: true } : t
+                      ),
+                    }
+                  : prev
+              );
+            });
+          }
         },
       },
       {
-        id: 'tab-rename',
-        label: 'Rename Tab...',
-        onSelect: () =>
-          openPrompt({ kind: 'rename-tab', tabId: tab.id, initialValue: tab.title }),
+        id: 'tab-keep-awake',
+        label: 'Never Auto-Hibernate',
+        checked: tab.keepAwake,
+        onSelect: () => updateTab({ keepAwake: !tab.keepAwake }),
       },
-      ...(tab.kind === 'web'
+    ];
+
+    const items: ContextMenuItem[] = [
+      ...(isLoaded
         ? [
             {
-              id: 'tab-edit-url',
-              label: 'Edit URL...',
-              onSelect: () =>
-                openPrompt({ kind: 'edit-tab-url', tabId: tab.id, initialValue: tab.url }),
+              id: 'tab-back',
+              label: 'Back',
+              onSelect: () => void siteSangamApi.tabGoBack(tab.id).catch(showError),
+            },
+            {
+              id: 'tab-forward',
+              label: 'Forward',
+              onSelect: () => void siteSangamApi.tabGoForward(tab.id).catch(showError),
+            },
+            {
+              id: 'tab-reload',
+              label: 'Reload',
+              onSelect: () => void siteSangamApi.tabReload(tab.id).catch(showError),
+            },
+          ]
+        : []),
+      ...(awayFromPinned
+        ? [
+            {
+              id: 'tab-pinned-return',
+              label: 'Back to Pinned Page',
+              separatorBefore: isLoaded,
+              onSelect: () => void handleReturnToPinned(tab),
+            },
+            {
+              id: 'tab-pinned-replace',
+              label: 'Pin Current Page Instead',
+              onSelect: () => updateTab({ pinnedUrl: tab.url }),
             },
           ]
         : []),
       {
-        id: 'tab-icon',
-        label: 'Change Icon...',
+        id: 'tab-pin',
+        label: tab.pinned ? 'Unpin Tab' : 'Pin Tab',
+        separatorBefore: isLoaded || awayFromPinned,
         onSelect: () =>
-          setIconTarget({
-            kind: 'tab',
-            tabId: tab.id,
-            title: `Tab Icon — ${tab.title || 'Tab'}`,
-            current: tab.icon,
+          updateTab({
+            pinned: !tab.pinned,
+            pinnedUrl: !tab.pinned && hasPage ? tab.url : null,
           }),
       },
-      ...(tab.kind === 'web'
+      {
+        id: 'tab-rename',
+        label: 'Rename...',
+        onSelect: () =>
+          openPrompt({ kind: 'rename-tab', tabId: tab.id, initialValue: tab.title }),
+      },
+      ...(isWeb
         ? [
             {
               id: 'tab-duplicate',
-              label: 'Duplicate Tab',
+              label: 'Duplicate',
               onSelect: () => {
                 const dupId = makeId();
                 const copy: TabItem = {
                   ...tab,
                   id: dupId,
                   pinned: false,
+                  pinnedUrl: null,
                   hibernated: false,
                 };
                 scheduleSave({
@@ -1398,105 +1570,73 @@ export const App: React.FC = () => {
                 });
               },
             },
-            ...(tab.url.trim().length > 0
-              ? [
-                  {
-                    id: 'tab-pop-out',
-                    label: poppedTabIds.has(tab.id) ? 'Bring Tab Back' : 'Pop Out to Window',
-                    onSelect: () => {
-                      if (poppedTabIds.has(tab.id)) {
-                        void siteSangamApi.dockTab(tab.id).catch(showError);
-                      } else {
-                        handlePopOutTab(tab);
-                      }
-                    },
-                  },
-                ]
-              : []),
+          ]
+        : []),
+      ...(hasPage
+        ? [
             {
-              id: 'tab-convert-note',
-              label: 'Convert to Markdown Note',
-              onSelect: () => handleConvertToNote(tab.id),
+              id: 'tab-pop-out',
+              label: poppedTabIds.has(tab.id) ? 'Bring Tab Back' : 'Pop Out to Window',
+              onSelect: () => {
+                if (poppedTabIds.has(tab.id)) {
+                  void siteSangamApi.dockTab(tab.id).catch(showError);
+                } else {
+                  handlePopOutTab(tab);
+                }
+              },
             },
-            ...(tab.url.trim().length > 0
+          ]
+        : []),
+      ...(isWeb
+        ? [
+            {
+              id: 'tab-edit',
+              label: 'Edit',
+              separatorBefore: true,
+              submenu: [
+                {
+                  id: 'tab-edit-url',
+                  label: 'Edit URL...',
+                  onSelect: () =>
+                    openPrompt({ kind: 'edit-tab-url', tabId: tab.id, initialValue: tab.url }),
+                },
+                changeIcon,
+                {
+                  id: 'tab-convert-note',
+                  label: 'Convert to Markdown Note',
+                  onSelect: () => handleConvertToNote(tab.id),
+                },
+              ],
+            },
+            {
+              id: 'tab-session',
+              label: 'Session',
+              hint: ownSession,
+              submenu: sessionItems,
+            },
+            {
+              id: 'tab-theme',
+              label: 'Website Theme',
+              hint: theme === 'system' ? undefined : themeNames[theme],
+              submenu: THEME_CHOICES.map((choice) => ({
+                id: `tab-theme-${choice}`,
+                label: themeNames[choice],
+                checked: theme === choice,
+                onSelect: () => updateTab({ theme: choice }),
+              })),
+            },
+            ...(hasPage
               ? [
                   {
-                    id: 'tab-hibernate',
-                    label: tab.hibernated ? 'Wake Tab' : 'Hibernate Tab Now',
-                    onSelect: () => {
-                      if (tab.hibernated) {
-                        handleSelectTab(tab.id);
-                      } else {
-                        void siteSangamApi.hibernateTab(tab.id).then(() => {
-                          setAppState((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  tabs: prev.tabs.map((t) =>
-                                    t.id === tab.id ? { ...t, hibernated: true } : t
-                                  ),
-                                }
-                              : prev
-                          );
-                        });
-                      }
-                    },
-                  },
-                  {
-                    id: 'tab-keep-awake',
-                    label: 'Never Auto-Hibernate This Tab',
-                    checked: tab.keepAwake,
-                    onSelect: () => {
-                      scheduleSave({
-                        ...appState,
-                        tabs: appState.tabs.map((t) =>
-                          t.id === tab.id ? { ...t, keepAwake: !t.keepAwake } : t
-                        ),
-                      });
-                    },
+                    id: 'tab-sleep',
+                    label: 'Hibernation',
+                    hint: tab.keepAwake ? 'Never' : undefined,
+                    submenu: sleepItems,
                   },
                 ]
               : []),
           ]
-        : []),
-      ...(tab.kind === 'web'
-        ? (['system', 'light', 'dark'] as const).map((theme, idx) => ({
-            id: `tab-theme-${theme}`,
-            label: { system: 'Same as Workspace', light: 'Light', dark: 'Dark' }[theme],
-            checked: (tab.theme ?? 'system') === theme,
-            separatorBefore: idx === 0,
-            sectionTitle: idx === 0 ? 'Website Theme' : undefined,
-            onSelect: () =>
-              scheduleSave({
-                ...appState,
-                tabs: appState.tabs.map((t) => (t.id === tab.id ? { ...t, theme } : t)),
-              }),
-          }))
-        : []),
-      {
-        id: 'tab-sess-default',
-        label: 'Use Workspace Default Session',
-        checked: tab.sessionIdOverride === null,
-        separatorBefore: true,
-        sectionTitle: 'Tab Session',
-        onSelect: () => handleChangeTabSession(tab.id, null),
-      },
-      ...appState.sessions.map((sess) => ({
-        id: `tab-sess-${sess.id}`,
-        label: sess.name,
-        checked: tab.sessionIdOverride !== null && effectiveSessionId === sess.id,
-        onSelect: () => handleChangeTabSession(tab.id, sess.id),
-      })),
-      {
-        id: 'tab-sess-new',
-        label: '+ New Isolated Session for Tab...',
-        onSelect: () =>
-          openPrompt({
-            kind: 'new-session-for-tab',
-            tabId: tab.id,
-            initialValue: `${tab.title || 'Isolated'} Session`,
-          }),
-      },
+        : [changeIcon]),
       {
         id: 'tab-close',
         label: tab.pinned ? 'Unpin & Close Tab' : 'Close Tab',
@@ -1641,9 +1781,11 @@ export const App: React.FC = () => {
 
   if (!appState || !activeWorkspace) {
     return (
+      <div className="app-frame">
+      {isWindows && <TitleBar workspace={null} />}
       <div
         style={{
-          height: '100%',
+          flex: 1,
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
@@ -1666,6 +1808,7 @@ export const App: React.FC = () => {
           'Loading SiteSangam...'
         )}
       </div>
+      </div>
     );
   }
 
@@ -1685,6 +1828,8 @@ export const App: React.FC = () => {
   };
 
   return (
+    <div className="app-frame">
+    {isWindows && <TitleBar workspace={activeWorkspace} notice={notice} />}
     <div className="app-layout">
       {!windowWorkspaceId && (
         <WorkspaceSidebar
@@ -1727,6 +1872,7 @@ export const App: React.FC = () => {
           workspaceDefaultSessionId={activeWorkspace.defaultSessionId}
           sessions={appState.sessions}
           onSelectTab={handleSelectTab}
+          onReturnToPinned={(tab) => void handleReturnToPinned(tab)}
           onRenameTab={(tab) =>
             openPrompt({ kind: 'rename-tab', tabId: tab.id, initialValue: tab.title })
           }
@@ -1739,34 +1885,6 @@ export const App: React.FC = () => {
         >
         {activeTab && activeTab.kind === 'web' && (
           <div className="nav-toolbar">
-            <button
-              type="button"
-              className="icon-btn"
-              title="Back"
-              disabled={!isWebContentActive}
-              onClick={() => void siteSangamApi.tabGoBack(activeTab.id)}
-            >
-              <ArrowLeft size={15} strokeWidth={2} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              title="Forward"
-              disabled={!isWebContentActive}
-              onClick={() => void siteSangamApi.tabGoForward(activeTab.id)}
-            >
-              <ArrowRight size={15} strokeWidth={2} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              title="Reload"
-              disabled={!isWebContentActive}
-              onClick={() => void siteSangamApi.tabReload(activeTab.id)}
-            >
-              <RotateCw size={14} strokeWidth={2} />
-            </button>
-
             <form
               className="url-form"
               onSubmit={(e) => {
@@ -1838,7 +1956,9 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              className={`toolbar-pill-btn ${activeTab.keepAwake ? 'active' : ''}`}
+              className={`toolbar-pill-btn icon-only ${activeTab.keepAwake ? 'active' : ''}`}
+              aria-label="Keep tab awake"
+              aria-pressed={activeTab.keepAwake}
               onClick={() => {
                 scheduleSave({
                   ...appState,
@@ -1860,19 +1980,13 @@ export const App: React.FC = () => {
               ) : (
                 <Moon size={13} strokeWidth={2} />
               )}
-              <span className="pill-label">
-                {activeTab.keepAwake
-                  ? 'Awake'
-                  : appState.settings.hibernateMinutes > 0
-                    ? `${appState.settings.hibernateMinutes}m`
-                    : 'Off'}
-              </span>
             </button>
 
             {appState.settings.blockAds && activeHost && (
               <button
                 type="button"
-                className={`toolbar-pill-btn ${adsAllowedHere ? '' : 'active'}`}
+                className={`toolbar-pill-btn icon-only ${adsAllowedHere ? '' : 'active'}`}
+                aria-label="Block ads on this site"
                 aria-pressed={!adsAllowedHere}
                 onClick={toggleAdsForSite}
                 title={
@@ -1886,21 +2000,20 @@ export const App: React.FC = () => {
                 ) : (
                   <ShieldCheck size={13} strokeWidth={2} />
                 )}
-                <span className="pill-label">Ads</span>
               </button>
             )}
 
             <button
               type="button"
-              className={`toolbar-pill-btn ${vaultStatus.unlocked ? 'active' : ''}`}
+              className={`toolbar-pill-btn icon-only ${vaultStatus.unlocked ? 'active' : ''}`}
+              aria-label="Password vault"
               onClick={() => {
                 void siteSangamApi.vault.status().then(setVaultStatus);
                 setVaultOpen(true);
               }}
-              title="Fill or manage passwords (Ctrl/Cmd+Shift+Y)"
+              title="Vault: fill or manage passwords (Ctrl/Cmd+Shift+Y)"
             >
               <Shield size={13} strokeWidth={2} />
-              <span className="pill-label">Vault</span>
             </button>
           </div>
         )}
@@ -2197,6 +2310,7 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+    </div>
     </div>
   );
 };

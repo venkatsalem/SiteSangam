@@ -9,7 +9,9 @@ use tauri::window::WindowBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Window};
 use uuid::Uuid;
 
-use super::{apply_webview_bounds, normalize_user_url, BrowserManager, BrowserRuntimeInner};
+use super::{
+    apply_webview_bounds, normalize_user_url, reparent, BrowserManager, BrowserRuntimeInner,
+};
 use crate::state::save_persisted_state;
 
 const LABEL_PREFIX: &str = "popout-";
@@ -128,7 +130,7 @@ impl BrowserManager {
             let _ = window.set_size(size);
         }
 
-        if let Err(err) = webview.reparent(&window) {
+        if let Err(err) = reparent(&webview, &window) {
             let _ = window.destroy();
             return Err(format!("Failed to move the tab into a window: {}", err));
         }
@@ -193,7 +195,7 @@ impl BrowserManager {
         let _ = webview.hide();
         let moved = app
             .get_window(&host)
-            .is_some_and(|home| webview.reparent(&home).is_ok());
+            .is_some_and(|home| reparent(&webview, &home).is_ok());
         if !moved {
             // Closing the window takes the page with it, so let the tab sleep instead.
             let snapshot = {

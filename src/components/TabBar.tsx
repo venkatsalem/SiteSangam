@@ -10,6 +10,8 @@ interface TabBarProps {
   workspaceDefaultSessionId: string;
   sessions: SessionProfile[];
   onSelectTab: (tabId: string) => void;
+  /** A pinned tab that is already showing was clicked again. */
+  onReturnToPinned: (tab: TabItem) => void;
   onRenameTab: (tab: TabItem) => void;
   onCloseTab: (tabId: string) => void;
   onNewTab: () => void;
@@ -24,12 +26,28 @@ interface TabBarProps {
   children?: React.ReactNode;
 }
 
+/** Writes an address the standard way, so `https://a.com` and `https://a.com/` match. */
+function canonicalUrl(url: string): string {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
+/** Whether a pinned tab has been navigated away from the page it was pinned at. */
+export function isAwayFromPinned(tab: TabItem): boolean {
+  if (!tab.pinned || !tab.pinnedUrl) return false;
+  return canonicalUrl(tab.url) !== canonicalUrl(tab.pinnedUrl);
+}
+
 export const TabBar: React.FC<TabBarProps> = ({
   tabs,
   activeTabId,
   workspaceDefaultSessionId,
   sessions,
   onSelectTab,
+  onReturnToPinned,
   onRenameTab,
   onCloseTab,
   onNewTab,
@@ -168,6 +186,7 @@ export const TabBar: React.FC<TabBarProps> = ({
     const isDropBefore = dropIndicator?.tabId === tab.id && dropIndicator.position === 'before';
     const isDropAfter = dropIndicator?.tabId === tab.id && dropIndicator.position === 'after';
     const effectiveSession = sessionMap.get(tab.sessionIdOverride ?? workspaceDefaultSessionId);
+    const awayFromPinned = isAwayFromPinned(tab);
 
     return (
       <div
@@ -214,7 +233,7 @@ export const TabBar: React.FC<TabBarProps> = ({
           }
         }}
         onDragEnd={clearDrag}
-        onClick={() => onSelectTab(tab.id)}
+        onClick={() => (isActive && awayFromPinned ? onReturnToPinned(tab) : onSelectTab(tab.id))}
         onDoubleClick={() => onRenameTab(tab)}
         onMouseDown={(e) => {
           if (e.button === 1 && !tab.pinned) {
@@ -228,7 +247,9 @@ export const TabBar: React.FC<TabBarProps> = ({
         }}
         title={`${tab.title}${
           effectiveSession ? ` • Session: ${effectiveSession.name}` : ''
-        }${tab.hibernated ? ' (Hibernated — click to wake)' : ''}`}
+        }${tab.hibernated ? ' (Hibernated — click to wake)' : ''}${
+          isActive && awayFromPinned ? ' — click to go back to the pinned page' : ''
+        }`}
       >
         <IconRenderer
           icon={tab.icon}

@@ -11,6 +11,7 @@ mod downloads_windows;
 #[cfg(windows)]
 mod force_download_windows;
 mod memory;
+mod shortcut;
 mod state;
 mod state_merge;
 mod tab_theme;
@@ -21,9 +22,9 @@ mod webview_manager;
 mod window_icon;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, Webview, Window, WindowEvent};
 
@@ -37,9 +38,21 @@ use crate::webview_manager::{
     is_popout_window, is_workspace_window, BrowserManager, CLOSE_GRACE, MAIN_WINDOW,
 };
 
+const TRAY_ID: &str = "main-tray";
+const TRAY_WORKSPACE_PREFIX: &str = "tray-ws:";
+/// Starts the app showing a workspace. Desktop shortcuts pass it.
+const WORKSPACE_ARG: &str = "--workspace=";
+
 struct RuntimeState {
     browser: Arc<BrowserManager>,
     is_quitting: Arc<AtomicBool>,
+    /// The workspaces listed in the tray menu, as (id, name).
+    tray_workspaces: Mutex<Vec<(String, String)>>,
+}
+
+fn workspace_arg(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter()
+        .find_map(|arg| arg.strip_prefix(WORKSPACE_ARG).map(str::to_owned))
 }
 
 #[tauri::command]
@@ -60,11 +73,14 @@ fn load_app_state(state: State<'_, RuntimeState>) -> AppStatePayload {
 
 #[tauri::command]
 async fn save_app_state(
+    app: AppHandle,
     state: State<'_, RuntimeState>,
     payload: AppStatePayload,
     base: Option<AppStatePayload>,
 ) -> Result<(), String> {
-    state.browser.save_state(base, payload)
+    state.browser.save_state(base, payload)?;
+    refresh_tray(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -150,6 +166,30 @@ async fn focus_workspace_window(
 ) -> Result<(), String> {
     state.browser.focus_workspace_window(&app, &workspace_id);
     Ok(())
+}
+
+/// Returns the name of the shortcut put on the desktop.
+#[tauri::command]
+async fn create_workspace_shortcut(
+    state: State<'_, RuntimeState>,
+    workspace_id: String,
+    icon_png: Vec<u8>,
+) -> Result<String, String> {
+    let name = state
+        .browser
+        .get_state()
+        .workspaces
+        .into_iter()
+        .find(|w| w.id == workspace_id)
+        .map(|w| w.name)
+        .ok_or_else(|| "Workspace not found.".to_owned())?;
+    shortcut::create(
+        state.browser.data_dir(),
+        &workspace_id,
+        &name,
+        &format!("{}{}", WORKSPACE_ARG, workspace_id),
+        &icon_png,
+    )
 }
 
 #[tauri::command]
@@ -418,30 +458,90 @@ fn show_main_window(app: &AppHandle) {
     let _ = app.emit("window-restored", ());
 }
 
+/// Shows a workspace: in its own window if it has one, otherwise in the main window.
+fn show_workspace(app: &AppHandle, workspace_id: &str) {
+    if let Some(st) = app.try_state::<RuntimeState>() {
+        if st.browser.focus_workspace_window(app, workspace_id) {
+            return;
+        }
+    }
+    show_main_window(app);
+    let _ = app.emit("show-workspace", workspace_id);
+}
+
+fn tray_menu(app: &AppHandle, workspaces: &[(String, String)]) -> tauri::Result<Menu<tauri::Wry>> {
+    let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
+    let show = item("tray-show", "Open SiteSangam")?;
+    let hibernate = item("tray-hibernate", "Hibernate Inactive Tabs")?;
+    let lock = item("tray-lock", "Lock Vault")?;
+    let quit = item("tray-quit", "Quit SiteSangam")?;
+    let separators = [
+        PredefinedMenuItem::separator(app)?,
+        PredefinedMenuItem::separator(app)?,
+        PredefinedMenuItem::separator(app)?,
+    ];
+    let workspace_items = workspaces
+        .iter()
+        .map(|(id, name)| {
+            // A single `&` would be read as marking a keyboard shortcut.
+            item(
+                &format!("{}{}", TRAY_WORKSPACE_PREFIX, id),
+                &name.replace('&', "&&"),
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+
+    let mut items: Vec<&dyn IsMenuItem<tauri::Wry>> = vec![&show, &separators[0]];
+    items.extend(workspace_items.iter().map(|i| i as &dyn IsMenuItem<tauri::Wry>));
+    items.extend([
+        &separators[1] as &dyn IsMenuItem<tauri::Wry>,
+        &hibernate,
+        &lock,
+        &separators[2],
+        &quit,
+    ]);
+    Menu::with_items(app, &items)
+}
+
+fn workspace_names(state: &AppStatePayload) -> Vec<(String, String)> {
+    state
+        .workspaces
+        .iter()
+        .map(|w| (w.id.clone(), w.name.clone()))
+        .collect()
+}
+
+/// Rebuilds the tray menu if workspaces were added, removed, renamed or reordered.
+fn refresh_tray(app: &AppHandle) {
+    let Some(st) = app.try_state::<RuntimeState>() else {
+        return;
+    };
+    let names = workspace_names(&st.browser.get_state());
+    {
+        let mut listed = st.tray_workspaces.lock().unwrap_or_else(|e| e.into_inner());
+        if *listed == names {
+            return;
+        }
+        listed.clone_from(&names);
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Err(err) = tray_menu(app, &names).and_then(|menu| tray.set_menu(Some(menu))) {
+            eprintln!("Warning: could not update the tray menu: {}", err);
+        }
+    }
+}
+
 fn setup_tray(app: &AppHandle) -> Result<(), String> {
-    let show_item = MenuItem::with_id(app, "tray-show", "Open SiteSangam", true, None::<&str>)
-        .map_err(|e| e.to_string())?;
-    let hibernate_item = MenuItem::with_id(
-        app,
-        "tray-hibernate",
-        "Hibernate Inactive Tabs",
-        true,
-        None::<&str>,
-    )
-    .map_err(|e| e.to_string())?;
-    let lock_vault_item = MenuItem::with_id(app, "tray-lock", "Lock Vault", true, None::<&str>)
-        .map_err(|e| e.to_string())?;
-    let sep = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let quit_item = MenuItem::with_id(app, "tray-quit", "Quit SiteSangam", true, None::<&str>)
-        .map_err(|e| e.to_string())?;
+    let names = app
+        .try_state::<RuntimeState>()
+        .map(|st| workspace_names(&st.browser.get_state()))
+        .unwrap_or_default();
+    let menu = tray_menu(app, &names).map_err(|e| e.to_string())?;
+    if let Some(st) = app.try_state::<RuntimeState>() {
+        *st.tray_workspaces.lock().unwrap_or_else(|e| e.into_inner()) = names;
+    }
 
-    let menu = Menu::with_items(
-        app,
-        &[&show_item, &hibernate_item, &lock_vault_item, &sep, &quit_item],
-    )
-    .map_err(|e| e.to_string())?;
-
-    let mut builder = TrayIconBuilder::with_id("main-tray")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("SiteSangam")
         .show_menu_on_left_click(false)
@@ -467,7 +567,11 @@ fn setup_tray(app: &AppHandle) -> Result<(), String> {
                 }
                 app.exit(0);
             }
-            _ => {}
+            id => {
+                if let Some(workspace_id) = id.strip_prefix(TRAY_WORKSPACE_PREFIX) {
+                    show_workspace(app, workspace_id);
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| match event {
             TrayIconEvent::Click {
@@ -499,20 +603,29 @@ pub fn run() {
     let is_quitting_setup = Arc::clone(&is_quitting);
 
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            match workspace_arg(args) {
+                Some(id) => show_workspace(app, &id),
+                None => show_main_window(app),
+            }
         }))
         .manage(vault_manager)
         .setup(move |app| {
             let handle = app.handle().clone();
             let app_data_dir = resolve_app_data_dir(&handle);
-            let browser = BrowserManager::new(app_data_dir);
+            let start_workspace = workspace_arg(std::env::args());
+            let browser = BrowserManager::new(app_data_dir, start_workspace.as_deref());
             browser.attach_app_handle(handle.clone());
 
             app.manage(RuntimeState {
                 browser,
                 is_quitting: Arc::clone(&is_quitting_setup),
+                tray_workspaces: Mutex::new(Vec::new()),
             });
+
+            if let Some(main) = app.get_window(MAIN_WINDOW) {
+                title_bar::enable_resizing(&main);
+            }
 
             if let Err(err) = setup_tray(&handle) {
                 eprintln!("Warning: tray icon initialization failed: {}", err);
@@ -625,6 +738,7 @@ pub fn run() {
             close_workspace_window,
             focus_workspace_window,
             list_workspace_windows,
+            create_workspace_shortcut,
             set_window_icon,
             hibernate_tab,
             hibernate_all_inactive,

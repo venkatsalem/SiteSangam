@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tauri::webview::Webview;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use super::{sanitize_id, BrowserManager, Stage, MAIN_WINDOW};
+use super::{reparent, sanitize_id, BrowserManager, Stage, MAIN_WINDOW};
 use crate::types::AppStatePayload;
 
 const LABEL_PREFIX: &str = "ws-";
@@ -59,12 +59,17 @@ impl BrowserManager {
             .min_inner_size(720.0, 480.0)
             .theme(theme)
             .center()
+            // The app draws its own title bar on Windows.
+            .decorations(!cfg!(windows))
             .disable_drag_drop_handler()
             .build();
-        if let Err(err) = built {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.stages.remove(&label);
-            return Err(format!("Failed to open window: {}", err));
+        match built {
+            Ok(window) => crate::title_bar::enable_resizing(&window.as_ref().window()),
+            Err(err) => {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.stages.remove(&label);
+                return Err(format!("Failed to open window: {}", err));
+            }
         }
 
         let tab_ids: Vec<String> = {
@@ -132,7 +137,7 @@ impl BrowserManager {
         // Closing the window would cancel the files these are still downloading.
         if let Some(main) = app.get_window(MAIN_WINDOW) {
             for webview in draining {
-                let _ = webview.reparent(&main);
+                let _ = reparent(&webview, &main);
             }
         }
         if let Some(window) = app.get_window(&label) {
@@ -229,7 +234,7 @@ impl BrowserManager {
             let _ = webview.hide();
             let moved = target
                 .as_ref()
-                .is_some_and(|window| webview.reparent(window).is_ok());
+                .is_some_and(|window| reparent(&webview, window).is_ok());
             if !moved {
                 // Left behind, the page could be destroyed with its old window.
                 self.hibernate_tab(&tab_id);

@@ -201,6 +201,26 @@ fn quiet_view(webview: &Webview) {
     }
 }
 
+/// Moves a page into another window.
+///
+/// Always done on the main thread. Called from any other, `Webview::reparent` holds a lock
+/// while it waits for the main thread, which takes the same lock when the page gains or loses
+/// focus. If that happens during the move, the app freezes.
+fn reparent(webview: &Webview, window: &Window) -> Result<(), String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (page, target) = (webview.clone(), window.clone());
+    webview
+        .app_handle()
+        .run_on_main_thread(move || {
+            let _ = sender.send(page.reparent(&target));
+        })
+        .map_err(|e| e.to_string())?;
+    receiver
+        .recv()
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 pub struct BrowserManager {
     inner: Arc<Mutex<BrowserRuntimeInner>>,
     app_data_dir: PathBuf,
@@ -215,8 +235,8 @@ pub struct BrowserManager {
 }
 
 impl BrowserManager {
-    pub fn new(app_data_dir: PathBuf) -> Arc<Self> {
-        let app_state = load_persisted_state(&app_data_dir);
+    pub fn new(app_data_dir: PathBuf, start_workspace: Option<&str>) -> Arc<Self> {
+        let app_state = load_persisted_state(&app_data_dir, start_workspace);
         let ad_blocker = Arc::new(AdBlocker::default());
         ad_blocker.configure(
             app_state.settings.block_ads,
@@ -1114,11 +1134,26 @@ impl BrowserManager {
             if show {
                 if let Some((pos, size)) = self.resolve_physical_bounds(window, bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
-                    let _ = wv.show();
+                    self.show_if_still_selected(window, &wv);
                     return;
                 }
             }
             let _ = wv.hide();
+        }
+    }
+
+    /// Shows a page picked a moment ago. Another tab may have been selected since, in which
+    /// case it is hidden again so the two do not share the window.
+    fn show_if_still_selected(&self, window: &str, webview: &Webview) {
+        let _ = webview.show();
+        let still_selected = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .shown_view(window)
+                .is_some_and(|lv| lv.webview.label() == webview.label())
+        };
+        if !still_selected {
+            let _ = webview.hide();
         }
     }
 
@@ -1188,7 +1223,7 @@ impl BrowserManager {
             if visible {
                 if let Some((pos, size)) = chosen_bounds {
                     apply_webview_bounds(&wv, pos, size);
-                    let _ = wv.show();
+                    self.show_if_still_selected(window, &wv);
                     return;
                 }
             }

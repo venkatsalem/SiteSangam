@@ -137,6 +137,13 @@ export const siteSangamApi = {
   focusWorkspaceWindow: (workspaceId: string) =>
     invoke<void>('focus_workspace_window', { workspaceId }),
   listWorkspaceWindows: () => invoke<string[]>('list_workspace_windows'),
+  /** Returns the name of the shortcut put on the desktop. */
+  createWorkspaceShortcut: (workspaceId: string, iconPng: number[]) =>
+    invoke<string>('create_workspace_shortcut', { workspaceId, iconPng }),
+  minimizeWindow: () => getCurrentWindow().minimize(),
+  toggleMaximizeWindow: () => getCurrentWindow().toggleMaximize(),
+  closeWindow: () => getCurrentWindow().close(),
+  isWindowMaximized: () => getCurrentWindow().isMaximized(),
   setWindowIcon: (rgba: number[], size: number) =>
     invoke<void>('set_window_icon', { rgba, size }),
   hibernateTab: (tabId: string) => invoke<void>('hibernate_tab', { tabId }),
@@ -180,6 +187,9 @@ export const siteSangamApi = {
   /** Sent after any window saves, while more than one window is open. */
   onStateChanged: (cb: (state: AppStatePayload) => void) =>
     safeListen<AppStatePayload>('state-changed', cb),
+  /** The tray or a desktop shortcut asked the main window to show a workspace. */
+  onShowWorkspace: (cb: (workspaceId: string) => void) =>
+    safeListen<string>('show-workspace', cb),
   onWindowRestored: (cb: () => void) => safeListen<void>('window-restored', () => cb()),
 
   vault: {
