@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArchiveRestore, Fingerprint, Plus, Settings, Shield, X } from 'lucide-react';
+import { AppWindow, ArchiveRestore, Fingerprint, Plus, Settings, Shield, X } from 'lucide-react';
 import type { SessionProfile, TabItem, Workspace } from '../../shared/types';
 import { IconRenderer } from './IconRenderer';
 import { MemoryReadout } from './MemoryUsage';
@@ -13,6 +13,8 @@ interface WorkspaceSidebarProps {
   sessions: SessionProfile[];
   tabs: TabItem[];
   activeWorkspaceId: string;
+  /** Workspaces currently open in windows of their own. */
+  windowedIds: ReadonlySet<string>;
   vaultUnlocked: boolean;
   closedNotesCount: number;
   errorToast?: string | null;
@@ -36,6 +38,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
   sessions,
   tabs,
   activeWorkspaceId,
+  windowedIds,
   vaultUnlocked,
   closedNotesCount,
   errorToast,
@@ -77,17 +80,20 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           const isActive = ws.id === activeWorkspaceId;
           const sess = sessionMap.get(ws.defaultSessionId);
           const count = tabs.filter((t) => t.workspaceId === ws.id).length;
+          const windowed = windowedIds.has(ws.id);
           return (
             <button
               key={ws.id}
               type="button"
-              className={`workspace-item ${isActive ? 'active' : ''}`}
+              className={`workspace-item ${isActive ? 'active' : ''} ${windowed ? 'windowed' : ''}`}
               onClick={() => onSelectWorkspace(ws.id)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 onWorkspaceContextMenu(e, ws);
               }}
-              title={`${ws.name}${sess ? ` (${sess.name} session)` : ''} — Right-click for options`}
+              title={`${ws.name}${sess ? ` (${sess.name} session)` : ''}${
+                windowed ? ' — open in its own window, click to show it' : ''
+              } — Right-click for options`}
             >
               <IconRenderer icon={ws.icon} fallbackKind="workspace" size={17} />
               <div className="workspace-meta">
@@ -101,6 +107,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
                 </span>
               </div>
               <span className="workspace-count">{count}</span>
+              {windowed && <AppWindow size={11} className="workspace-windowed-mark" />}
             </button>
           );
         })}

@@ -35,7 +35,8 @@ import { TabBar } from './components/TabBar';
 import { DownloadShelf, DownloadsModal, type DownloadItem } from './components/DownloadShelf';
 import { VaultModal } from './components/VaultModal';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
-import { installShellZoomShortcuts, siteSangamApi } from './lib/siteSangamApi';
+import { installShellZoomShortcuts, siteSangamApi, windowWorkspaceId } from './lib/siteSangamApi';
+import { setWorkspaceWindowIcon } from './lib/workspaceIcon';
 
 function makeId(): string {
   return crypto.randomUUID();
@@ -164,6 +165,8 @@ export const App: React.FC = () => {
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const urlFocusedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+  /** The state last exchanged with the backend. Saves send only what changed since. */
+  const syncedStateRef = useRef<AppStatePayload | null>(null);
   const errorTimerRef = useRef<number | null>(null);
   const railDragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -192,18 +195,80 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const scheduleSave = useCallback((next: AppStatePayload) => {
-    latestStateRef.current = next;
-    setAppState(next);
+  const flushSave = useCallback((): Promise<void> => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
     }
-    saveTimerRef.current = window.setTimeout(() => {
-      const snapshot = latestStateRef.current;
-      if (snapshot) {
-        void siteSangamApi.saveAppState(snapshot).catch(() => {});
+    const next = latestStateRef.current;
+    const base = syncedStateRef.current;
+    if (!next || !base || next === base) return Promise.resolve();
+    syncedStateRef.current = next;
+    return siteSangamApi.saveAppState(next, base).catch(() => {
+      // Send these changes again with the next save.
+      if (syncedStateRef.current === next) syncedStateRef.current = base;
+    });
+  }, []);
+
+  const scheduleSave = useCallback(
+    (next: AppStatePayload) => {
+      latestStateRef.current = next;
+      setAppState(next);
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
       }
-    }, 100);
+      saveTimerRef.current = window.setTimeout(() => void flushSave(), 100);
+    },
+    [flushSave]
+  );
+
+  // Take in what other windows saved. An open menu acts on the state it was opened with, so
+  // that has to stay the base for saving until the menu closes.
+  const menuOpenRef = useRef(false);
+  const heldStateRef = useRef<AppStatePayload | null>(null);
+  const adoptState = useCallback((incoming: AppStatePayload) => {
+    // This window has changes still to send. Saving them brings back the combined result.
+    if (saveTimerRef.current !== null) return;
+    if (menuOpenRef.current) {
+      heldStateRef.current = incoming;
+      return;
+    }
+    syncedStateRef.current = incoming;
+    latestStateRef.current = incoming;
+    setAppState(incoming);
+  }, []);
+
+  useEffect(() => siteSangamApi.onStateChanged(adoptState), [adoptState]);
+
+  useEffect(() => {
+    menuOpenRef.current = ctxMenu !== null;
+    const held = heldStateRef.current;
+    if (ctxMenu === null && held) {
+      heldStateRef.current = null;
+      adoptState(held);
+    }
+  }, [ctxMenu, adoptState]);
+
+  // Workspaces currently in windows of their own.
+  const [windowedIds, setWindowedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const windowedIdsRef = useRef(windowedIds);
+  useEffect(() => {
+    const apply = (ids: string[]) => {
+      windowedIdsRef.current = new Set(ids);
+      setWindowedIds(windowedIdsRef.current);
+    };
+    const unsubscribe = siteSangamApi.onWorkspaceWindowsChanged(apply);
+    void siteSangamApi.listWorkspaceWindows().then(apply).catch(() => {});
+    return unsubscribe;
+  }, []);
+
+  /** Events about a tab are handled only by the window that shows its workspace. */
+  const ownsTab = useCallback((tabId: string) => {
+    const tab = latestStateRef.current?.tabs.find((t) => t.id === tabId);
+    if (!tab) return false;
+    return windowWorkspaceId
+      ? tab.workspaceId === windowWorkspaceId
+      : !windowedIdsRef.current.has(tab.workspaceId);
   }, []);
 
   const persistFunctional = useCallback(
@@ -242,6 +307,8 @@ export const App: React.FC = () => {
       .loadAppState()
       .then((loaded) => {
         setLoadError(null);
+        syncedStateRef.current = loaded;
+        latestStateRef.current = loaded;
         setAppState(loaded);
       })
       .catch((err) => {
@@ -268,20 +335,12 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const themePreference = appState?.settings.theme ?? 'system';
-  const resolvedTheme =
-    themePreference === 'system' ? (systemDark ? 'dark' : 'light') : themePreference;
-
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', resolvedTheme);
-    void siteSangamApi.setThemeSource(themePreference).catch(() => {});
-  }, [resolvedTheme, themePreference]);
-
   const handleOpenUrlInNewTab = useCallback(
     (url: string, sourceTabId?: string) => {
       persistFunctional((prev) => {
         const sourceTab = sourceTabId ? prev.tabs.find((t) => t.id === sourceTabId) : undefined;
-        const targetWsId = sourceTab?.workspaceId ?? prev.activeWorkspaceId;
+        const targetWsId =
+          sourceTab?.workspaceId ?? windowWorkspaceId ?? prev.activeWorkspaceId;
         const newId = makeId();
         const created: TabItem = {
           id: newId,
@@ -300,7 +359,8 @@ export const App: React.FC = () => {
         };
         return {
           ...prev,
-          activeWorkspaceId: targetWsId,
+          // Which workspace is selected is the main window's business.
+          activeWorkspaceId: windowWorkspaceId ? prev.activeWorkspaceId : targetWsId,
           tabs: [...prev.tabs, created],
           workspaces: prev.workspaces.map((w) =>
             w.id === targetWsId ? { ...w, activeTabId: newId } : w
@@ -315,6 +375,7 @@ export const App: React.FC = () => {
   // Subscribe to backend events (navigation, title, hibernation, popups, window restore, vault lock)
   useEffect(() => {
     const unsubNav = siteSangamApi.onTabNavigated((ev) => {
+      if (!ownsTab(ev.tabId)) return;
       persistFunctional((prev) => ({
         ...prev,
         tabs: prev.tabs.map((t) => {
@@ -336,6 +397,7 @@ export const App: React.FC = () => {
     });
 
     const unsubTitle = siteSangamApi.onTabTitleChanged((ev) => {
+      if (!ownsTab(ev.tabId)) return;
       persistFunctional((prev) => ({
         ...prev,
         tabs: prev.tabs.map((t) =>
@@ -357,10 +419,11 @@ export const App: React.FC = () => {
     });
 
     const unsubNewTab = siteSangamApi.onOpenUrlInNewTab((ev) => {
-      handleOpenUrlInNewTab(ev.url, ev.sourceTabId);
+      if (ownsTab(ev.sourceTabId)) handleOpenUrlInNewTab(ev.url, ev.sourceTabId);
     });
 
     const unsubCloseDlTab = siteSangamApi.onCloseDownloadOnlyTab((ev) => {
+      if (!ownsTab(ev.tabId)) return;
       let switchedActive = false;
       persistFunctional((prev) => {
         const target = prev.tabs.find((t) => t.id === ev.tabId);
@@ -420,7 +483,7 @@ export const App: React.FC = () => {
       unsubRestored();
       unsubLock();
     };
-  }, [handleOpenUrlInNewTab, persistFunctional, pushStageBounds]);
+  }, [handleOpenUrlInNewTab, ownsTab, persistFunctional, pushStageBounds]);
 
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
 
@@ -511,19 +574,49 @@ export const App: React.FC = () => {
 
   // Tabs currently shown in windows of their own.
   const [poppedTabIds, setPoppedTabIds] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(
-    () => siteSangamApi.onPopoutsChanged((ids) => setPoppedTabIds(new Set(ids))),
-    []
-  );
+  useEffect(() => {
+    const apply = (ids: string[]) => setPoppedTabIds(new Set(ids));
+    const unsubscribe = siteSangamApi.onPopoutsChanged(apply);
+    void siteSangamApi.listPopouts().then(apply).catch(() => {});
+    return unsubscribe;
+  }, []);
 
   const activeWorkspace = useMemo(() => {
     if (!appState) return null;
+    if (windowWorkspaceId) {
+      return appState.workspaces.find((w) => w.id === windowWorkspaceId) ?? null;
+    }
+    const here = appState.workspaces.filter((w) => !windowedIds.has(w.id));
     return (
-      appState.workspaces.find((w) => w.id === appState.activeWorkspaceId) ??
+      here.find((w) => w.id === appState.activeWorkspaceId) ??
+      here[0] ??
       appState.workspaces[0] ??
       null
     );
-  }, [appState]);
+  }, [appState, windowedIds]);
+
+  // A workspace can have a theme of its own; otherwise it follows the app setting.
+  const appTheme = appState?.settings.theme ?? 'system';
+  const workspaceTheme = activeWorkspace?.theme ?? 'system';
+  const themePreference = workspaceTheme !== 'system' ? workspaceTheme : appTheme;
+  const resolvedTheme =
+    themePreference === 'system' ? (systemDark ? 'dark' : 'light') : themePreference;
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', resolvedTheme);
+    void siteSangamApi.setThemeSource(appTheme, workspaceTheme).catch(() => {});
+  }, [resolvedTheme, appTheme, workspaceTheme, systemDark]);
+
+  // A workspace window wears its workspace's icon, to tell it apart in the taskbar.
+  const windowIcon = windowWorkspaceId ? activeWorkspace?.icon : undefined;
+  const windowIconColor =
+    windowIcon?.color ||
+    appState?.sessions.find((s) => s.id === activeWorkspace?.defaultSessionId)?.color ||
+    '#3b82f6';
+  useEffect(() => {
+    if (!windowIcon) return;
+    void setWorkspaceWindowIcon(windowIcon, windowIconColor).catch(() => {});
+  }, [windowIcon?.kind, windowIcon?.value, windowIconColor]);
 
   const workspaceTabs = useMemo(() => {
     if (!appState || !activeWorkspace) return [];
@@ -696,8 +789,40 @@ export const App: React.FC = () => {
 
   const handleSelectWorkspace = (wsId: string) => {
     if (!appState) return;
+    if (windowedIds.has(wsId)) {
+      void siteSangamApi.focusWorkspaceWindow(wsId).catch(showError);
+      return;
+    }
     scheduleSave({ ...appState, activeWorkspaceId: wsId });
     setWakeCounter((c) => c + 1);
+  };
+
+  const handleOpenWorkspaceWindow = async (wsId: string) => {
+    if (!appState || !activeWorkspace) return;
+    // This window needs another workspace to show.
+    if (activeWorkspace.id === wsId) {
+      const other = appState.workspaces.find((w) => w.id !== wsId && !windowedIds.has(w.id));
+      if (!other) return;
+      scheduleSave({ ...appState, activeWorkspaceId: other.id });
+      setWakeCounter((c) => c + 1);
+    }
+    try {
+      // The new window loads what has been saved, so save first.
+      await flushSave();
+      await siteSangamApi.openWorkspaceWindow(wsId);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleReturnWorkspace = async (wsId: string) => {
+    try {
+      await siteSangamApi.closeWorkspaceWindow(wsId);
+      persistFunctional((prev) => ({ ...prev, activeWorkspaceId: wsId }));
+      setWakeCounter((c) => c + 1);
+    } catch (err) {
+      showError(err);
+    }
   };
 
   const handleSelectTab = (tabId: string) => {
@@ -803,18 +928,23 @@ export const App: React.FC = () => {
         faviconUrl: null,
       };
 
+      const inOwnWindow = windowedIds.has(targetWsId);
+
       scheduleSave({
         ...appState,
-        activeWorkspaceId: targetWsId,
+        activeWorkspaceId: inOwnWindow ? appState.activeWorkspaceId : targetWsId,
         tabs: [...appState.tabs.filter((t) => t.id !== entry.id), restoredTab],
         workspaces: appState.workspaces.map((w) =>
           w.id === targetWsId ? { ...w, activeTabId: entry.id } : w
         ),
         closedNotes: (appState.closedNotes ?? []).filter((cn) => cn.id !== noteId),
       });
+      if (inOwnWindow) {
+        void siteSangamApi.focusWorkspaceWindow(targetWsId).catch(showError);
+      }
       setClosedNotesOpen(false);
     },
-    [appState, scheduleSave]
+    [appState, scheduleSave, showError, windowedIds]
   );
 
   const handleDeleteClosedNote = useCallback(
@@ -1097,10 +1227,30 @@ export const App: React.FC = () => {
 
   const handleWorkspaceContextMenu = (e: React.MouseEvent, ws: Workspace) => {
     if (!appState) return;
+    const inOwnWindow = windowedIds.has(ws.id);
+    // The main window always keeps at least one workspace.
+    const canLeaveMain =
+      !inOwnWindow && appState.workspaces.filter((w) => !windowedIds.has(w.id)).length > 1;
+    const windowItem: ContextMenuItem | null = inOwnWindow
+      ? {
+          id: 'ws-return',
+          label: 'Move Back to This Window',
+          onSelect: () => void handleReturnWorkspace(ws.id),
+        }
+      : canLeaveMain
+        ? {
+            id: 'ws-open-window',
+            label: 'Open in New Window',
+            onSelect: () => void handleOpenWorkspaceWindow(ws.id),
+          }
+        : null;
+
     const items: ContextMenuItem[] = [
+      ...(windowItem ? [windowItem] : []),
       {
         id: 'ws-rename',
         label: 'Rename Workspace...',
+        separatorBefore: windowItem !== null,
         onSelect: () =>
           openPrompt({ kind: 'rename-workspace', workspaceId: ws.id, initialValue: ws.name }),
       },
@@ -1115,6 +1265,20 @@ export const App: React.FC = () => {
             current: ws.icon,
           }),
       },
+      ...(['system', 'light', 'dark'] as const).map((theme, idx) => ({
+        id: `ws-theme-${theme}`,
+        label: { system: 'Same as App', light: 'Light', dark: 'Dark' }[theme],
+        checked: (ws.theme ?? 'system') === theme,
+        separatorBefore: idx === 0,
+        sectionTitle: idx === 0 ? 'Theme' : undefined,
+        onSelect: () =>
+          scheduleSave({
+            ...appState,
+            workspaces: appState.workspaces.map((w) =>
+              w.id === ws.id ? { ...w, theme } : w
+            ),
+          }),
+      })),
       ...appState.sessions.map((sess, idx) => ({
         id: `ws-sess-${sess.id}`,
         label: sess.name,
@@ -1133,7 +1297,7 @@ export const App: React.FC = () => {
       })),
     ];
 
-    if (appState.workspaces.length > 1) {
+    if (inOwnWindow || canLeaveMain) {
       items.push({
         id: 'ws-delete',
         label: 'Delete Workspace',
@@ -1151,7 +1315,9 @@ export const App: React.FC = () => {
           );
           const remainingTabs = appState.tabs.filter((t) => t.workspaceId !== ws.id);
           const nextActiveWs =
-            appState.activeWorkspaceId === ws.id ? remainingWs[0].id : appState.activeWorkspaceId;
+            appState.activeWorkspaceId === ws.id
+              ? (remainingWs.find((w) => !windowedIds.has(w.id)) ?? remainingWs[0]).id
+              : appState.activeWorkspaceId;
           scheduleSave({
             ...appState,
             activeWorkspaceId: nextActiveWs,
@@ -1236,9 +1402,7 @@ export const App: React.FC = () => {
               ? [
                   {
                     id: 'tab-pop-out',
-                    label: poppedTabIds.has(tab.id)
-                      ? 'Return to Main Window'
-                      : 'Pop Out to Window',
+                    label: poppedTabIds.has(tab.id) ? 'Bring Tab Back' : 'Pop Out to Window',
                     onSelect: () => {
                       if (poppedTabIds.has(tab.id)) {
                         void siteSangamApi.dockTab(tab.id).catch(showError);
@@ -1298,7 +1462,7 @@ export const App: React.FC = () => {
       ...(tab.kind === 'web'
         ? (['system', 'light', 'dark'] as const).map((theme, idx) => ({
             id: `tab-theme-${theme}`,
-            label: { system: 'System', light: 'Light', dark: 'Dark' }[theme],
+            label: { system: 'Same as Workspace', light: 'Light', dark: 'Dark' }[theme],
             checked: (tab.theme ?? 'system') === theme,
             separatorBefore: idx === 0,
             sectionTitle: idx === 0 ? 'Website Theme' : undefined,
@@ -1522,36 +1686,39 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-layout">
-      <WorkspaceSidebar
-        width={railWidth}
-        isResizing={isResizingRail}
-        onResizeStart={handleRailResizeStart}
-        onResizeReset={handleRailResizeReset}
-        workspaces={appState.workspaces}
-        sessions={appState.sessions}
-        tabs={appState.tabs}
-        activeWorkspaceId={activeWorkspace.id}
-        vaultUnlocked={vaultStatus.unlocked}
-        closedNotesCount={(appState.closedNotes ?? []).length}
-        errorToast={errorToast}
-        onDismissError={() => setErrorToast(null)}
-        onSelectWorkspace={handleSelectWorkspace}
-        onCreateWorkspace={() =>
-          openPrompt({
-            kind: 'new-workspace',
-            initialValue: nextDefaultWorkspaceName(appState.workspaces),
-          })
-        }
-        onWorkspaceContextMenu={handleWorkspaceContextMenu}
-        onOpenSessions={() => setSessionsOpen(true)}
-        onOpenMemory={() => setMemoryOpen(true)}
-        onOpenVault={() => {
-          void siteSangamApi.vault.status().then(setVaultStatus);
-          setVaultOpen(true);
-        }}
-        onOpenClosedNotes={() => setClosedNotesOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
+      {!windowWorkspaceId && (
+        <WorkspaceSidebar
+          width={railWidth}
+          isResizing={isResizingRail}
+          onResizeStart={handleRailResizeStart}
+          onResizeReset={handleRailResizeReset}
+          workspaces={appState.workspaces}
+          sessions={appState.sessions}
+          tabs={appState.tabs}
+          activeWorkspaceId={activeWorkspace.id}
+          windowedIds={windowedIds}
+          vaultUnlocked={vaultStatus.unlocked}
+          closedNotesCount={(appState.closedNotes ?? []).length}
+          errorToast={errorToast}
+          onDismissError={() => setErrorToast(null)}
+          onSelectWorkspace={handleSelectWorkspace}
+          onCreateWorkspace={() =>
+            openPrompt({
+              kind: 'new-workspace',
+              initialValue: nextDefaultWorkspaceName(appState.workspaces),
+            })
+          }
+          onWorkspaceContextMenu={handleWorkspaceContextMenu}
+          onOpenSessions={() => setSessionsOpen(true)}
+          onOpenMemory={() => setMemoryOpen(true)}
+          onOpenVault={() => {
+            void siteSangamApi.vault.status().then(setVaultStatus);
+            setVaultOpen(true);
+          }}
+          onOpenClosedNotes={() => setClosedNotesOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      )}
 
       <main className="main-column">
         <TabBar
@@ -1633,7 +1800,7 @@ export const App: React.FC = () => {
               className="icon-btn"
               title={
                 poppedTabIds.has(activeTab.id)
-                  ? 'Return this tab to the main window'
+                  ? 'Bring this tab back'
                   : 'Pop out into its own window, to share just this page'
               }
               aria-label="Pop out tab"
@@ -1747,6 +1914,19 @@ export const App: React.FC = () => {
           onOpenHistory={() => setDownloadsOpen(true)}
         />
         </TabBar>
+
+        {/* The main window shows errors in its sidebar. */}
+        {windowWorkspaceId && errorToast && (
+          <button
+            type="button"
+            className="error-banner"
+            style={{ margin: 8, textAlign: 'left' }}
+            title="Dismiss"
+            onClick={() => setErrorToast(null)}
+          >
+            {errorToast}
+          </button>
+        )}
 
         <div className="content-stage" ref={stageRef}>
           {activeTab?.kind === 'note' ? (

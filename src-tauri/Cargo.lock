@@ -3708,6 +3708,7 @@ dependencies = [
  "url",
  "uuid",
  "webview2-com",
+ "windows",
  "windows-core",
  "windows-sys 0.61.2",
  "zeroize",

@@ -183,6 +183,22 @@ button:disabled {
   border-color: var(--bg-selected-border);
 }
 
+/* A workspace that is open in its own window: dimmed, with a mark in the corner. */
+.workspace-item.windowed {
+  position: relative;
+}
+
+.workspace-item.windowed > :not(.workspace-windowed-mark) {
+  opacity: 0.55;
+}
+
+.workspace-windowed-mark {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  color: var(--accent);
+}
+
 .workspace-meta {
   flex: 1;
   min-width: 0;

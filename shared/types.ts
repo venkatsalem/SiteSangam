@@ -19,6 +19,8 @@ export interface Workspace {
   defaultSessionId: string;
   icon: IconSpec;
   activeTabId: string | null;
+  /** Light or dark for this workspace. `system` follows the app setting. */
+  theme?: ThemePreference;
 }
 
 export interface TabItem {

@@ -46,6 +46,9 @@ pub struct Workspace {
     pub default_session_id: String,
     pub icon: IconSpec,
     pub active_tab_id: Option<String>,
+    /// Light or dark for this workspace. `System` follows the app setting.
+    #[serde(default)]
+    pub theme: ThemePreference,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

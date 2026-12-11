@@ -89,6 +89,7 @@ pub fn default_app_state() -> AppStatePayload {
                 color: None,
             },
             active_tab_id: Some(tab_id.clone()),
+            theme: Default::default(),
         }],
         tabs: vec![TabItem {
             id: tab_id,

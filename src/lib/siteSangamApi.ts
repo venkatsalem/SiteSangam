@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 
 import type {
   AppStatePayload,
@@ -16,6 +17,16 @@ import type {
   VaultResult,
   VaultStatus,
 } from '../../shared/types';
+
+const WORKSPACE_WINDOW_PREFIX = 'ws-';
+
+/** The workspace this window is dedicated to, or `null` in the main window. */
+export const windowWorkspaceId: string | null = (() => {
+  const { label } = getCurrentWindow();
+  return label.startsWith(WORKSPACE_WINDOW_PREFIX)
+    ? label.slice(WORKSPACE_WINDOW_PREFIX.length)
+    : null;
+})();
 
 const ZOOM_STORAGE_KEY = 'sitesangam.zoom.v1';
 const MIN_ZOOM = 0.5;
@@ -99,7 +110,9 @@ export function installShellZoomShortcuts(onZoomChanged?: (zoom: number) => void
 export const siteSangamApi = {
   getPlatform: () => invoke<string>('get_platform'),
   loadAppState: () => invoke<AppStatePayload>('load_app_state'),
-  saveAppState: (payload: AppStatePayload) => invoke<void>('save_app_state', { payload }),
+  /** Saves what changed between `base` and `payload`, so other windows' changes are kept. */
+  saveAppState: (payload: AppStatePayload, base: AppStatePayload) =>
+    invoke<void>('save_app_state', { payload, base }),
   syncViewport: (bounds: ContentBounds) => invoke<void>('sync_viewport', { bounds }),
   setOverlayActive: (active: boolean) => invoke<void>('set_overlay_active', { active }),
   activateWebTab: (tabId: string, url: string, sessionId: string) =>
@@ -116,6 +129,16 @@ export const siteSangamApi = {
     invoke<void>('pop_out_tab', { tabId, url, sessionId }),
   dockTab: (tabId: string) => invoke<void>('dock_tab', { tabId }),
   focusPopout: (tabId: string) => invoke<void>('focus_popout', { tabId }),
+  listPopouts: () => invoke<string[]>('list_popouts'),
+  openWorkspaceWindow: (workspaceId: string) =>
+    invoke<void>('open_workspace_window', { workspaceId }),
+  closeWorkspaceWindow: (workspaceId: string) =>
+    invoke<void>('close_workspace_window', { workspaceId }),
+  focusWorkspaceWindow: (workspaceId: string) =>
+    invoke<void>('focus_workspace_window', { workspaceId }),
+  listWorkspaceWindows: () => invoke<string[]>('list_workspace_windows'),
+  setWindowIcon: (rgba: number[], size: number) =>
+    invoke<void>('set_window_icon', { rgba, size }),
   hibernateTab: (tabId: string) => invoke<void>('hibernate_tab', { tabId }),
   hibernateAllInactive: () => invoke<string[]>('hibernate_all_inactive'),
 
@@ -131,7 +154,8 @@ export const siteSangamApi = {
   openDownload: (path: string) => invoke<void>('open_download', { path }),
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   readCustomIcon: (fileName: string) => invoke<string>('read_custom_icon', { fileName }),
-  setThemeSource: (source: ThemePreference) => invoke<void>('set_theme_source', { source }),
+  setThemeSource: (source: ThemePreference, workspaceTheme: ThemePreference) =>
+    invoke<void>('set_theme_source', { source, workspaceTheme }),
 
   onTabNavigated: (cb: (ev: TabNavigatedEvent) => void) =>
     safeListen<TabNavigatedEvent>('tab-navigated', cb),
@@ -151,6 +175,11 @@ export const siteSangamApi = {
     safeListen<CloseDownloadTabEvent>('close-download-only-tab', cb),
   onPopoutsChanged: (cb: (tabIds: string[]) => void) =>
     safeListen<string[]>('popouts-changed', cb),
+  onWorkspaceWindowsChanged: (cb: (workspaceIds: string[]) => void) =>
+    safeListen<string[]>('workspace-windows-changed', cb),
+  /** Sent after any window saves, while more than one window is open. */
+  onStateChanged: (cb: (state: AppStatePayload) => void) =>
+    safeListen<AppStatePayload>('state-changed', cb),
   onWindowRestored: (cb: () => void) => safeListen<void>('window-restored', () => cb()),
 
   vault: {

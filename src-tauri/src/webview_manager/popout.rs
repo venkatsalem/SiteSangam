@@ -54,6 +54,7 @@ impl BrowserManager {
     pub fn pop_out_tab(
         self: &Arc<Self>,
         app: &AppHandle,
+        source: &str,
         tab_id: &str,
         url: &str,
         session_id: &str,
@@ -65,6 +66,11 @@ impl BrowserManager {
         // A sleeping tab has no page to move yet, so load one first, out of sight.
         let (loaded, stale, bounds, insets) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let (bounds, insets) = guard
+                .stages
+                .get(source)
+                .map(|s| (s.viewport, s.physical_insets))
+                .ok_or_else(|| "Window not found.".to_owned())?;
             let loaded = guard
                 .live_views
                 .get(tab_id)
@@ -74,7 +80,7 @@ impl BrowserManager {
                 false => guard.live_views.remove(tab_id),
             };
             let stale = stale.map(|lv| Self::retire_view(&mut guard, lv));
-            (loaded, stale, guard.viewport, guard.physical_insets)
+            (loaded, stale, bounds, insets)
         };
         if let Some((close, hide)) = stale {
             if let Some(wv) = hide {
@@ -86,7 +92,7 @@ impl BrowserManager {
         }
         if !loaded {
             let url = normalize_user_url(url)?;
-            self.create_child_webview(app, tab_id, &url, session_id, bounds, insets, true)?;
+            self.create_child_webview(app, source, tab_id, &url, session_id, bounds, insets, true)?;
         }
 
         let (webview, title) = {
@@ -106,19 +112,19 @@ impl BrowserManager {
             (webview, title)
         };
 
-        let main_win = app
-            .get_window("main")
-            .ok_or_else(|| "Main window not found.".to_owned())?;
+        let source_win = app
+            .get_window(source)
+            .ok_or_else(|| "Window not found.".to_owned())?;
         let label = format!("{}{}", LABEL_PREFIX, Uuid::new_v4().simple());
         let window = WindowBuilder::new(app, label)
             .title(window_title(&title))
             .inner_size(1200.0, 800.0)
-            .theme(main_win.theme().ok())
+            .theme(source_win.theme().ok())
             .center()
             .build()
             .map_err(|e| format!("Failed to open window: {}", e))?;
         // Start at the size the page already has, so its layout does not jump.
-        if let Some((_, size)) = self.resolve_physical_bounds(bounds, insets) {
+        if let Some((_, size)) = self.resolve_physical_bounds(source, bounds, insets) {
             let _ = window.set_size(size);
         }
 
@@ -166,28 +172,28 @@ impl BrowserManager {
         true
     }
 
-    /// Moves a popped-out page back into the main window and closes its window.
+    /// Moves a popped-out page back into the window it belongs to and closes its own.
     /// Does nothing for a tab that is not popped out.
     pub fn dock_tab(&self, tab_id: &str) {
         let Some(app) = self.app_handle.lock().ok().and_then(|g| g.clone()) else {
             return;
         };
-        let target: Option<(Webview, Window)> = {
+        let target: Option<(Webview, Window, String)> = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.live_views.get_mut(tab_id).and_then(|lv| {
                 let window = lv.popout.take()?;
                 lv.last_active_at = Instant::now();
-                Some((lv.webview.clone(), window))
+                Some((lv.webview.clone(), window, lv.host.clone()))
             })
         };
-        let Some((webview, window)) = target else {
+        let Some((webview, window, host)) = target else {
             return;
         };
 
         let _ = webview.hide();
         let moved = app
-            .get_window("main")
-            .is_some_and(|main| webview.reparent(&main).is_ok());
+            .get_window(&host)
+            .is_some_and(|home| webview.reparent(&home).is_ok());
         if !moved {
             // Closing the window takes the page with it, so let the tab sleep instead.
             let snapshot = {
@@ -207,9 +213,11 @@ impl BrowserManager {
         // Show the page again if its tab is the one selected.
         let overlay = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.overlay_active
+            guard.stages.get(&host).map(|s| s.overlay_active)
         };
-        self.set_overlay_active(overlay);
+        if let Some(overlay) = overlay {
+            self.set_overlay_active(&host, overlay);
+        }
         self.emit_popouts(&app);
     }
 
@@ -243,11 +251,13 @@ impl BrowserManager {
         }
     }
 
+    /// The tabs currently in windows of their own.
+    pub fn popped_tab_ids(&self) -> Vec<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.popped_tab_ids()
+    }
+
     fn emit_popouts(&self, app: &AppHandle) {
-        let ids = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.popped_tab_ids()
-        };
-        let _ = app.emit("popouts-changed", ids);
+        let _ = app.emit("popouts-changed", self.popped_tab_ids());
     }
 }

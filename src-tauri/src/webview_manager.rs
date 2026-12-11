@@ -25,14 +25,17 @@ use crate::force_download_windows;
 use crate::memory;
 
 mod popout;
+mod workspace_window;
 pub use popout::is_popout_window;
+pub use workspace_window::{is_workspace_window, CLOSE_GRACE};
 
 use crate::state::{load_persisted_state, save_persisted_state};
+use crate::state_merge::merge_states;
 use crate::tab_theme;
 use crate::types::{
     AppStatePayload, CloseDownloadTabEvent, ContentBounds, DownloadNotice, MemoryUsage,
-    OpenUrlInNewTabEvent, SessionMemory, TabKind, TabNavigatedEvent, TabTitleChangedEvent,
-    ThemePreference,
+    OpenUrlInNewTabEvent, SessionMemory, TabItem, TabKind, TabNavigatedEvent,
+    TabTitleChangedEvent, ThemePreference,
 };
 
 const HIBERNATE_CHECK_INTERVAL_SECS: u64 = 15;
@@ -45,6 +48,7 @@ const NEW_TAB_SOURCE_TTL: Duration = Duration::from_secs(30);
 const SHARED_BROWSER_ENV: &str = "SITESANGAM_SHARED_BROWSER";
 /// Folder under `sessions/` that holds the shared browser's profiles.
 const SHARED_BROWSER_FOLDER: &str = "shared-browser";
+pub const MAIN_WINDOW: &str = "main";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PhysicalInsets {
@@ -73,34 +77,109 @@ struct LiveTabView {
     has_committed_document: bool,
     /// The window of its own the page has been moved to, if popped out.
     popout: Option<Window>,
+    /// Label of the app window that shows the page when it is not popped out.
+    host: String,
 }
 
 /// Hidden WebView kept alive after its tab closed or hibernated so an active download finishes.
 struct DrainingTabView {
     webview: Webview,
     active_downloads: u32,
+    host: String,
 }
 
-struct BrowserRuntimeInner {
-    app_state: AppStatePayload,
+/// What one of the app's own windows is showing: the main window, or a workspace's window.
+struct Stage {
+    /// The workspace this window is dedicated to. `None` for the main window.
+    workspace_id: Option<String>,
     viewport: ContentBounds,
     physical_insets: Option<PhysicalInsets>,
     overlay_active: bool,
     window_visible: bool,
     shell_zoom: f64,
     active_web_tab_id: Option<String>,
+}
+
+impl Stage {
+    fn new(workspace_id: Option<String>) -> Self {
+        Self {
+            workspace_id,
+            viewport: ContentBounds {
+                x: 224.0,
+                y: 82.0,
+                width: 900.0,
+                height: 640.0,
+                viewport_width: 1124.0,
+                viewport_height: 722.0,
+                device_pixel_ratio: 0.0,
+            },
+            physical_insets: None,
+            overlay_active: false,
+            window_visible: true,
+            shell_zoom: 1.0,
+            active_web_tab_id: None,
+        }
+    }
+
+    fn can_show(&self) -> bool {
+        self.window_visible && !self.overlay_active
+    }
+}
+
+struct BrowserRuntimeInner {
+    app_state: AppStatePayload,
+    /// Keyed by window label.
+    stages: HashMap<String, Stage>,
     live_views: HashMap<String, LiveTabView>,
     draining_views: HashMap<String, DrainingTabView>,
     pending_new_tab_sources: Vec<(String, String, Instant)>,
 }
 
 impl BrowserRuntimeInner {
-    /// The selected tab's view, if it is shown inside the main window rather than popped out.
-    fn embedded_active_view(&self) -> Option<&LiveTabView> {
-        self.active_web_tab_id
+    /// The page a window should be displaying: its selected tab, unless that tab is popped out.
+    fn shown_view(&self, window: &str) -> Option<&LiveTabView> {
+        self.stages
+            .get(window)?
+            .active_web_tab_id
             .as_ref()
             .and_then(|id| self.live_views.get(id))
-            .filter(|lv| lv.popout.is_none())
+            .filter(|lv| lv.popout.is_none() && lv.host == window)
+    }
+
+    /// The label of the window a workspace is shown in.
+    fn window_of_workspace(&self, workspace_id: &str) -> &str {
+        self.stages
+            .iter()
+            .find(|(_, s)| s.workspace_id.as_deref() == Some(workspace_id))
+            .map_or(MAIN_WINDOW, |(label, _)| label)
+    }
+
+    /// Whether a window may show a tab. A tab that has not been saved yet belongs to
+    /// whichever window asks for it.
+    fn may_show(&self, window: &str, tab_id: &str) -> bool {
+        self.stages.contains_key(window)
+            && self
+                .app_state
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .is_none_or(|t| self.window_of_workspace(&t.workspace_id) == window)
+    }
+
+    /// Stops every window treating a tab as selected, because its page is going away.
+    fn forget_selected(&mut self, tab_id: &str) {
+        for stage in self.stages.values_mut() {
+            if stage.active_web_tab_id.as_deref() == Some(tab_id) {
+                stage.active_web_tab_id = None;
+            }
+        }
+    }
+
+    /// Whether some window that is open has this tab selected.
+    fn is_selected_on_screen(&self, tab_id: &str) -> bool {
+        self.stages
+            .values()
+            .any(|s| s.window_visible && s.active_web_tab_id.as_deref() == Some(tab_id))
     }
 
     /// Whether this view was replaced or closed and only lives on to finish a download.
@@ -131,6 +210,8 @@ pub struct BrowserManager {
     downloads: DownloadTracker,
     /// Whether sessions share one browser. See `SHARED_BROWSER_ENV`.
     shared_browser: bool,
+    /// Lets one save finish before the next one is combined with it.
+    save_lock: Mutex<()>,
 }
 
 impl BrowserManager {
@@ -144,20 +225,7 @@ impl BrowserManager {
         let mgr = Arc::new(Self {
             inner: Arc::new(Mutex::new(BrowserRuntimeInner {
                 app_state,
-                viewport: ContentBounds {
-                    x: 224.0,
-                    y: 82.0,
-                    width: 900.0,
-                    height: 640.0,
-                    viewport_width: 1124.0,
-                    viewport_height: 722.0,
-                    device_pixel_ratio: 0.0,
-                },
-                physical_insets: None,
-                overlay_active: false,
-                shell_zoom: 1.0,
-                window_visible: true,
-                active_web_tab_id: None,
+                stages: HashMap::from([(MAIN_WINDOW.to_owned(), Stage::new(None))]),
                 live_views: HashMap::new(),
                 draining_views: HashMap::new(),
                 pending_new_tab_sources: Vec::new(),
@@ -169,6 +237,7 @@ impl BrowserManager {
             downloads: DownloadTracker::default(),
             shared_browser: cfg!(windows)
                 && std::env::var_os(SHARED_BROWSER_ENV).is_none_or(|v| v != "0"),
+            save_lock: Mutex::new(()),
         });
 
         Self::spawn_hibernation_loop(&mgr);
@@ -240,6 +309,7 @@ impl BrowserManager {
                 DrainingTabView {
                     webview: lv.webview,
                     active_downloads: lv.active_downloads,
+                    host: lv.host,
                 },
             );
             (None, Some(hide))
@@ -273,9 +343,7 @@ impl BrowserManager {
                         && lv.popout.is_none()
                     {
                         if let Some(lv) = guard.live_views.remove(tab_id) {
-                            if guard.active_web_tab_id.as_deref() == Some(tab_id) {
-                                guard.active_web_tab_id = None;
-                            }
+                            guard.forget_selected(tab_id);
                             hide_wv = Some(lv.webview.clone());
                             close_tab_event = Some(CloseDownloadTabEvent {
                                 tab_id: tab_id.to_owned(),
@@ -286,6 +354,7 @@ impl BrowserManager {
                                 DrainingTabView {
                                     webview: lv.webview,
                                     active_downloads: lv.active_downloads,
+                                    host: lv.host,
                                 },
                             );
                         }
@@ -487,12 +556,17 @@ impl BrowserManager {
         });
     }
 
+    /// Reloads the selected tab of every window.
     fn reload_active_tab(&self) {
-        let active = {
+        let selected: Vec<String> = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.active_web_tab_id.clone()
+            guard
+                .stages
+                .values()
+                .filter_map(|s| s.active_web_tab_id.clone())
+                .collect()
         };
-        if let Some(tab_id) = active {
+        for tab_id in selected {
             self.tab_reload(&tab_id);
         }
     }
@@ -526,51 +600,51 @@ impl BrowserManager {
         guard.app_state.settings.close_to_tray
     }
 
+    /// The main window was hidden to the tray or brought back.
     pub fn set_window_visible(&self, visible: bool) {
-        let (wv_opt, viewport, insets) = {
+        let target = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.window_visible = visible;
-            let active_id = guard.active_web_tab_id.clone();
-            let can_show = visible && !guard.overlay_active;
-            let wv = if let Some(ref id) = active_id {
-                if let Some(lv) = guard.live_views.get_mut(id) {
-                    lv.last_active_at = Instant::now();
-                    if can_show && lv.popout.is_none() {
-                        Some(lv.webview.clone())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
+            let Some(stage) = guard.stages.get_mut(MAIN_WINDOW) else {
+                return;
             };
-            (wv, guard.viewport, guard.physical_insets)
+            stage.window_visible = visible;
+            let (can_show, viewport, insets) =
+                (stage.can_show(), stage.viewport, stage.physical_insets);
+            if let Some(id) = stage.active_web_tab_id.clone() {
+                if let Some(lv) = guard.live_views.get_mut(&id) {
+                    lv.last_active_at = Instant::now();
+                }
+            }
+            guard
+                .shown_view(MAIN_WINDOW)
+                .filter(|_| can_show)
+                .map(|lv| (lv.webview.clone(), viewport, insets))
         };
 
-        if let Some(wv) = wv_opt {
-            if let Some((pos, size)) = self.resolve_physical_bounds(viewport, insets) {
+        if let Some((wv, viewport, insets)) = target {
+            if let Some((pos, size)) = self.resolve_physical_bounds(MAIN_WINDOW, viewport, insets) {
                 apply_webview_bounds(&wv, pos, size);
             }
             let _ = wv.show();
         }
     }
 
-    pub fn on_window_resized(&self, width: u32, height: u32, minimized: bool) {
+    pub fn on_window_resized(&self, window: &str, width: u32, height: u32, minimized: bool) {
         let resize_target: Option<(Webview, PhysicalPosition<i32>, PhysicalSize<u32>, bool)> = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let was_visible = guard.window_visible;
-            let now_visible = !minimized && width > 0 && height > 0;
-            guard.window_visible = now_visible;
+            let Some(stage) = guard.stages.get_mut(window) else {
+                return;
+            };
+            let was_visible = stage.window_visible;
+            stage.window_visible = !minimized && width > 0 && height > 0;
 
-            if now_visible && !guard.overlay_active {
-                let rect = guard
+            if stage.can_show() {
+                let rect = stage
                     .physical_insets
                     .and_then(|ins| compute_rect_from_insets(width, height, ins))
-                    .or_else(|| compute_physical_rect(width, height, guard.viewport));
+                    .or_else(|| compute_physical_rect(width, height, stage.viewport));
                 if let (Some(wv), Some((pos, size))) = (
-                    guard.embedded_active_view().map(|lv| lv.webview.clone()),
+                    guard.shown_view(window).map(|lv| lv.webview.clone()),
                     rect,
                 ) {
                     Some((wv, pos, size, !was_visible))
@@ -590,54 +664,83 @@ impl BrowserManager {
         }
     }
 
-    pub fn invalidate_physical_insets(&self) {
+    pub fn invalidate_physical_insets(&self, window: &str) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.physical_insets = None;
+        if let Some(stage) = guard.stages.get_mut(window) {
+            stage.physical_insets = None;
+        }
     }
 
-    pub fn set_shell_zoom(&self, factor: f64) {
-        let (wv_opt, viewport, insets) = {
+    pub fn set_shell_zoom(&self, window: &str, factor: f64) {
+        let target = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.shell_zoom = factor;
-            let visible =
-                guard.window_visible && !guard.overlay_active && guard.viewport.width > 1.0 && guard.viewport.height > 1.0;
-            let wv = if visible {
-                guard.embedded_active_view().map(|lv| lv.webview.clone())
-            } else {
-                None
+            let Some(stage) = guard.stages.get_mut(window) else {
+                return;
             };
-            (wv, guard.viewport, guard.physical_insets)
+            stage.shell_zoom = factor;
+            let visible =
+                stage.can_show() && stage.viewport.width > 1.0 && stage.viewport.height > 1.0;
+            let (viewport, insets) = (stage.viewport, stage.physical_insets);
+            guard
+                .shown_view(window)
+                .filter(|_| visible)
+                .map(|lv| (lv.webview.clone(), viewport, insets))
         };
-        if let Some(wv) = wv_opt {
-            if let Some((pos, size)) = self.resolve_physical_bounds(viewport, insets) {
+        if let Some((wv, viewport, insets)) = target {
+            if let Some((pos, size)) = self.resolve_physical_bounds(window, viewport, insets) {
                 apply_webview_bounds(&wv, pos, size);
             }
         }
     }
 
-    fn main_window_inner_size(&self) -> Option<PhysicalSize<u32>> {
+    fn window_inner_size(&self, window: &str) -> Option<PhysicalSize<u32>> {
         let app = self.app_handle.lock().ok().and_then(|g| g.clone())?;
-        let main_win = app.get_window("main")?;
-        main_win.inner_size().ok()
+        app.get_window(window)?.inner_size().ok()
     }
 
-    fn main_window_scale_factor(&self) -> Option<f64> {
+    fn window_scale_factor(&self, window: &str) -> Option<f64> {
         let app = self.app_handle.lock().ok().and_then(|g| g.clone())?;
-        app.get_window("main")?.scale_factor().ok()
+        app.get_window(window)?.scale_factor().ok()
     }
 
     fn resolve_physical_bounds(
         &self,
+        window: &str,
         bounds: ContentBounds,
         insets: Option<PhysicalInsets>,
     ) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
-        let inner = self.main_window_inner_size()?;
+        let inner = self.window_inner_size(window)?;
         insets
             .and_then(|ins| compute_rect_from_insets(inner.width, inner.height, ins))
             .or_else(|| compute_physical_rect(inner.width, inner.height, bounds))
     }
 
-    pub fn save_state(self: &Arc<Self>, mut next_state: AppStatePayload) -> Result<(), String> {
+    /// Saves what a window changed since `base`. Without `base`, `next` replaces everything.
+    pub fn save_state(
+        self: &Arc<Self>,
+        base: Option<AppStatePayload>,
+        next: AppStatePayload,
+    ) -> Result<(), String> {
+        let _saving = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next_state = match base {
+            Some(base) => merge_states(&self.get_state(), &base, &next)?,
+            None => next,
+        };
+
+        // A deleted workspace takes its window with it.
+        let orphaned: Vec<String> = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .stages
+                .values()
+                .filter_map(|s| s.workspace_id.clone())
+                .filter(|id| !next_state.workspaces.iter().any(|w| &w.id == id))
+                .collect()
+        };
+        for id in orphaned {
+            self.close_workspace_window(&id);
+        }
+
         let mut stale_views: Vec<Webview> = Vec::new();
         let mut hide_views: Vec<Webview> = Vec::new();
         let mut theme_changes: Vec<(Webview, ThemePreference)> = Vec::new();
@@ -709,16 +812,15 @@ impl BrowserManager {
                         hide_views.push(wv);
                     }
                 }
-                if guard.active_web_tab_id.as_deref() == Some(id.as_str()) {
-                    guard.active_web_tab_id = None;
-                }
+                guard.forget_selected(&id);
             }
 
             for tab in &next_state.tabs {
                 if let Some(lv) = guard.live_views.get_mut(&tab.id) {
-                    if lv.theme != tab.theme {
-                        lv.theme = tab.theme;
-                        theme_changes.push((lv.webview.clone(), tab.theme));
+                    let theme = page_theme(&next_state, tab);
+                    if lv.theme != theme {
+                        lv.theme = theme;
+                        theme_changes.push((lv.webview.clone(), theme));
                     }
                     if let Some(window) = &lv.popout {
                         popout_titles.push((window.clone(), popout::window_title(&tab.title)));
@@ -764,6 +866,7 @@ impl BrowserManager {
         ) {
             self.apply_ad_rules(true);
         }
+        self.sync_workspace_windows(&next_state);
         save_persisted_state(&self.app_data_dir, &next_state)
     }
 
@@ -834,16 +937,14 @@ impl BrowserManager {
                 return;
             }
             let threshold = Duration::from_secs(minutes * 60);
-            let active_id = guard.active_web_tab_id.clone();
-            let window_visible = guard.window_visible;
 
             let candidates: Vec<String> = guard
                 .live_views
                 .iter()
                 .filter_map(|(tab_id, lv)| {
-                    // When the window is open, keep the currently focused tab awake.
-                    // When hidden to tray, allow hibernating all tabs after the idle timeout.
-                    if window_visible && active_id.as_deref() == Some(tab_id.as_str()) {
+                    // Keep the selected tab of each open window awake. A window hidden to
+                    // the tray or minimized lets all its tabs sleep after the idle timeout.
+                    if guard.is_selected_on_screen(tab_id) {
                         return None;
                     }
                     // A page in its own window may be on screen, or being shared.
@@ -879,9 +980,7 @@ impl BrowserManager {
             }
 
             for tab_id in candidates {
-                if guard.active_web_tab_id.as_deref() == Some(tab_id.as_str()) {
-                    guard.active_web_tab_id = None;
-                }
+                guard.forget_selected(&tab_id);
                 if let Some(lv) = guard.live_views.remove(&tab_id) {
                     to_close.push((tab_id.clone(), lv.webview));
                     if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -913,16 +1012,11 @@ impl BrowserManager {
 
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let active_id = if guard.window_visible {
-                guard.active_web_tab_id.clone()
-            } else {
-                None
-            };
             let candidates: Vec<String> = guard
                 .live_views
                 .iter()
                 .filter_map(|(id, lv)| {
-                    if active_id.as_deref() == Some(id.as_str()) || lv.popout.is_some() {
+                    if guard.is_selected_on_screen(id) || lv.popout.is_some() {
                         return None;
                     }
                     if lv.active_downloads > 0
@@ -934,9 +1028,7 @@ impl BrowserManager {
                 })
                 .collect();
             for tab_id in candidates {
-                if guard.active_web_tab_id.as_deref() == Some(tab_id.as_str()) {
-                    guard.active_web_tab_id = None;
-                }
+                guard.forget_selected(&tab_id);
                 if let Some(lv) = guard.live_views.remove(&tab_id) {
                     hibernated_ids.push(tab_id.clone());
                     let (close_wv, hide_wv) = Self::retire_view(&mut guard, lv);
@@ -981,9 +1073,7 @@ impl BrowserManager {
         self.dock_tab(tab_id);
         let (close_wv, hide_wv, state_opt) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.active_web_tab_id.as_deref() == Some(tab_id) {
-                guard.active_web_tab_id = None;
-            }
+            guard.forget_selected(tab_id);
             let (close_wv, hide_wv) = match guard.live_views.remove(tab_id) {
                 Some(lv) => Self::retire_view(&mut guard, lv),
                 None => (None, None),
@@ -1006,21 +1096,23 @@ impl BrowserManager {
         }
     }
 
-    pub fn set_overlay_active(&self, active: bool) {
+    pub fn set_overlay_active(&self, window: &str, active: bool) {
         let view_to_toggle: Option<(bool, Webview, ContentBounds, Option<PhysicalInsets>)> = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.overlay_active = active;
-            let bounds = guard.viewport;
-            let insets = guard.physical_insets;
-            let can_show = !active && guard.window_visible;
+            let Some(stage) = guard.stages.get_mut(window) else {
+                return;
+            };
+            stage.overlay_active = active;
+            let (can_show, bounds, insets) =
+                (stage.can_show(), stage.viewport, stage.physical_insets);
             guard
-                .embedded_active_view()
+                .shown_view(window)
                 .map(|lv| (can_show, lv.webview.clone(), bounds, insets))
         };
 
         if let Some((show, wv, bounds, insets)) = view_to_toggle {
             if show {
-                if let Some((pos, size)) = self.resolve_physical_bounds(bounds, insets) {
+                if let Some((pos, size)) = self.resolve_physical_bounds(window, bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
                     return;
@@ -1030,11 +1122,14 @@ impl BrowserManager {
         }
     }
 
-    pub fn sync_viewport(&self, mut bounds: ContentBounds) {
-        let inner = self.main_window_inner_size();
-        let scale = self.main_window_scale_factor();
+    pub fn sync_viewport(&self, window: &str, mut bounds: ContentBounds) {
+        let inner = self.window_inner_size(window);
+        let scale = self.window_scale_factor(window);
         let (active_wv, chosen_bounds) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(stage) = guard.stages.get_mut(window) else {
+                return;
+            };
 
             // Don't derive the CSS-to-physical factor from the DOM viewport size: it lags behind
             // live resizes. The factor is more than the display scale. App zoom and Windows
@@ -1042,7 +1137,7 @@ impl BrowserManager {
             let factor = if cfg!(windows) {
                 Some(bounds.device_pixel_ratio)
             } else {
-                scale.map(|s| s * guard.shell_zoom)
+                scale.map(|s| s * stage.shell_zoom)
             };
 
             // On macOS the window's inner size can include a strip (the title bar) above the page,
@@ -1063,13 +1158,13 @@ impl BrowserManager {
             if let (Some(sz), Some(factor)) = (inner, factor) {
                 bounds = with_viewport_from_factor(bounds, sz.width, sz.height, factor);
             }
-            guard.viewport = bounds;
+            stage.viewport = bounds;
 
             let computed = inner.and_then(|sz| {
                 let (mut pos, size) = compute_physical_rect(sz.width, sz.height, bounds)?;
                 pos.y += top_offset;
                 let rect = (pos, size);
-                guard.physical_insets = Some(PhysicalInsets {
+                stage.physical_insets = Some(PhysicalInsets {
                     left: pos.x,
                     top: pos.y,
                     right_inset: sz
@@ -1082,10 +1177,9 @@ impl BrowserManager {
                 Some(rect)
             });
 
-            let visible =
-                guard.window_visible && !guard.overlay_active && bounds.width > 1.0 && bounds.height > 1.0;
+            let visible = stage.can_show() && bounds.width > 1.0 && bounds.height > 1.0;
             let wv = guard
-                .embedded_active_view()
+                .shown_view(window)
                 .map(|lv| (visible, lv.webview.clone()));
             (wv, computed)
         };
@@ -1105,11 +1199,16 @@ impl BrowserManager {
     pub fn activate_web_tab(
         self: &Arc<Self>,
         app: &AppHandle,
+        window: &str,
         tab_id: &str,
         url_str: &str,
         session_id: &str,
     ) -> Result<(), String> {
         let normalized_url = normalize_user_url(url_str)?;
+        // The tab's workspace has just moved to another window, which will show it.
+        if !self.may_show(window, tab_id) {
+            return Ok(());
+        }
         self.dock_if_session_changed(tab_id, session_id);
 
         let (
@@ -1123,7 +1222,10 @@ impl BrowserManager {
             popped_out,
         ) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let prev_id = guard.active_web_tab_id.clone();
+            let Some(prev_id) = guard.stages.get(window).map(|s| s.active_web_tab_id.clone())
+            else {
+                return Ok(());
+            };
             let prev_wv = prev_id
                 .as_ref()
                 .filter(|id| id.as_str() != tab_id)
@@ -1153,7 +1255,12 @@ impl BrowserManager {
                 (None, None)
             };
 
-            guard.active_web_tab_id = Some(tab_id.to_owned());
+            let Some(stage) = guard.stages.get_mut(window) else {
+                return Ok(());
+            };
+            stage.active_web_tab_id = Some(tab_id.to_owned());
+            let (bounds, insets, overlay) =
+                (stage.viewport, stage.physical_insets, !stage.can_show());
             if let Some(lv) = guard.live_views.get_mut(tab_id) {
                 lv.last_active_at = Instant::now();
             }
@@ -1165,9 +1272,9 @@ impl BrowserManager {
                 existing,
                 old_diff_close,
                 old_diff_hide,
-                guard.viewport,
-                guard.physical_insets,
-                guard.overlay_active || !guard.window_visible,
+                bounds,
+                insets,
+                overlay,
                 guard
                     .live_views
                     .get(tab_id)
@@ -1192,7 +1299,7 @@ impl BrowserManager {
 
         if let Some(wv) = existing_same_session {
             if !overlay {
-                if let Some((pos, size)) = self.resolve_physical_bounds(bounds, insets) {
+                if let Some((pos, size)) = self.resolve_physical_bounds(window, bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
                     return Ok(());
@@ -1202,12 +1309,27 @@ impl BrowserManager {
             return Ok(());
         }
 
-        self.create_child_webview(app, tab_id, &normalized_url, session_id, bounds, insets, overlay)
+        self.create_child_webview(
+            app,
+            window,
+            tab_id,
+            &normalized_url,
+            session_id,
+            bounds,
+            insets,
+            overlay,
+        )
+    }
+
+    fn may_show(&self, window: &str, tab_id: &str) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.may_show(window, tab_id)
     }
 
     pub fn navigate_tab(
         self: &Arc<Self>,
         app: &AppHandle,
+        window: &str,
         tab_id: &str,
         raw_url: &str,
         session_id: &str,
@@ -1216,11 +1338,19 @@ impl BrowserManager {
         let parsed = Url::parse(&normalized_url)
             .map_err(|e| format!("Invalid URL '{}': {}", raw_url, e))?;
 
+        if !self.may_show(window, tab_id) {
+            return Ok(normalized_url);
+        }
         self.dock_if_session_changed(tab_id, session_id);
 
         let (existing, bounds, insets, can_show, popped_out) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.active_web_tab_id = Some(tab_id.to_owned());
+            let Some(stage) = guard.stages.get_mut(window) else {
+                return Ok(normalized_url);
+            };
+            stage.active_web_tab_id = Some(tab_id.to_owned());
+            let (bounds, insets, can_show) =
+                (stage.viewport, stage.physical_insets, stage.can_show());
             if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.url = normalized_url.clone();
                 tab.hibernated = false;
@@ -1236,9 +1366,9 @@ impl BrowserManager {
             });
             (
                 existing,
-                guard.viewport,
-                guard.physical_insets,
-                guard.window_visible && !guard.overlay_active,
+                bounds,
+                insets,
+                can_show,
                 guard
                     .live_views
                     .get(tab_id)
@@ -1250,7 +1380,7 @@ impl BrowserManager {
             if popped_out {
                 // Its own window already shows it.
             } else if can_show {
-                if let Some((pos, size)) = self.resolve_physical_bounds(bounds, insets) {
+                if let Some((pos, size)) = self.resolve_physical_bounds(window, bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
                     let _ = wv.show();
                 }
@@ -1261,17 +1391,18 @@ impl BrowserManager {
                 .map_err(|e| format!("Navigation failed: {}", e))?;
             Ok(normalized_url)
         } else {
-            self.activate_web_tab(app, tab_id, &normalized_url, session_id)?;
+            self.activate_web_tab(app, window, tab_id, &normalized_url, session_id)?;
             Ok(normalized_url)
         }
     }
 
-    pub fn deactivate_web_views(&self) {
+    pub fn deactivate_web_views(&self, window: &str) {
         let to_hide: Option<Webview> = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard
-                .active_web_tab_id
-                .take()
+                .stages
+                .get_mut(window)
+                .and_then(|s| s.active_web_tab_id.take())
                 .and_then(|id| guard.live_views.get_mut(&id))
                 .and_then(|lv| {
                     lv.last_active_at = Instant::now();
@@ -1326,14 +1457,16 @@ impl BrowserManager {
 
     pub fn fill_credentials_in_active_tab(
         &self,
+        window: &str,
         username: &str,
         password: &str,
     ) -> Result<(), String> {
         let wv = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let active_id = guard
-                .active_web_tab_id
-                .as_ref()
+                .stages
+                .get(window)
+                .and_then(|s| s.active_web_tab_id.as_ref())
                 .ok_or_else(|| "No active web tab to fill.".to_owned())?;
             guard
                 .live_views
@@ -1395,6 +1528,7 @@ impl BrowserManager {
     fn create_child_webview(
         self: &Arc<Self>,
         app: &AppHandle,
+        window: &str,
         tab_id: &str,
         url_str: &str,
         session_id: &str,
@@ -1402,9 +1536,9 @@ impl BrowserManager {
         insets: Option<PhysicalInsets>,
         overlay: bool,
     ) -> Result<(), String> {
-        let main_win = app
-            .get_window("main")
-            .ok_or_else(|| "Main window not found.".to_owned())?;
+        let host_win = app
+            .get_window(window)
+            .ok_or_else(|| "Window not found.".to_owned())?;
 
         let parsed =
             Url::parse(url_str).map_err(|e| format!("Invalid URL '{}': {}", url_str, e))?;
@@ -1585,7 +1719,7 @@ impl BrowserManager {
             builder = builder.profile_identifier(profile_id(session_id));
         }
 
-        let resolved = main_win.inner_size().ok().and_then(|inner| {
+        let resolved = host_win.inner_size().ok().and_then(|inner| {
             insets
                 .and_then(|ins| compute_rect_from_insets(inner.width, inner.height, ins))
                 .or_else(|| compute_physical_rect(inner.width, inner.height, bounds))
@@ -1607,18 +1741,23 @@ impl BrowserManager {
                 false,
             ),
         };
-        let webview = main_win
+        let webview = host_win
             .add_child(builder, pos, size)
             .map_err(|e| format!("Failed to create browser view: {}", e))?;
 
         let (theme, download_dir) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut theme = ThemePreference::System;
             if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.url = url_str.to_owned();
                 tab.hibernated = false;
-                theme = tab.theme;
             }
+            let theme = guard
+                .app_state
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .map(|t| page_theme(&guard.app_state, t))
+                .unwrap_or_default();
             guard.live_views.insert(
                 tab_id.to_owned(),
                 LiveTabView {
@@ -1633,6 +1772,7 @@ impl BrowserManager {
                     opened_from_tab_id,
                     has_committed_document: false,
                     popout: None,
+                    host: window.to_owned(),
                 },
             );
             (theme, guard.app_state.settings.download_dir.clone())
@@ -1701,6 +1841,20 @@ impl BrowserManager {
 
         Ok(())
     }
+}
+
+/// The light or dark preference a tab's page gets: the tab's own if set, else its workspace's.
+/// `System` leaves the page following the app setting.
+fn page_theme(state: &AppStatePayload, tab: &TabItem) -> ThemePreference {
+    if tab.theme != ThemePreference::System {
+        return tab.theme;
+    }
+    state
+        .workspaces
+        .iter()
+        .find(|w| w.id == tab.workspace_id)
+        .map(|w| w.theme)
+        .unwrap_or_default()
 }
 
 fn apply_webview_bounds(wv: &Webview, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {

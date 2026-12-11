@@ -12,10 +12,13 @@ mod downloads_windows;
 mod force_download_windows;
 mod memory;
 mod state;
+mod state_merge;
 mod tab_theme;
+mod title_bar;
 mod types;
 mod vault;
 mod webview_manager;
+mod window_icon;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -30,7 +33,9 @@ use crate::state::{
 };
 use crate::types::{AppStatePayload, ContentBounds, MemoryUsage};
 use crate::vault::VaultManager;
-use crate::webview_manager::{is_popout_window, BrowserManager};
+use crate::webview_manager::{
+    is_popout_window, is_workspace_window, BrowserManager, CLOSE_GRACE, MAIN_WINDOW,
+};
 
 struct RuntimeState {
     browser: Arc<BrowserManager>,
@@ -57,28 +62,35 @@ fn load_app_state(state: State<'_, RuntimeState>) -> AppStatePayload {
 async fn save_app_state(
     state: State<'_, RuntimeState>,
     payload: AppStatePayload,
+    base: Option<AppStatePayload>,
 ) -> Result<(), String> {
-    state.browser.save_state(payload)
+    state.browser.save_state(base, payload)
 }
 
 #[tauri::command]
 async fn sync_viewport(
+    window: Window,
     state: State<'_, RuntimeState>,
     bounds: ContentBounds,
 ) -> Result<(), String> {
-    state.browser.sync_viewport(bounds);
+    state.browser.sync_viewport(window.label(), bounds);
     Ok(())
 }
 
 #[tauri::command]
-async fn set_overlay_active(state: State<'_, RuntimeState>, active: bool) -> Result<(), String> {
-    state.browser.set_overlay_active(active);
+async fn set_overlay_active(
+    window: Window,
+    state: State<'_, RuntimeState>,
+    active: bool,
+) -> Result<(), String> {
+    state.browser.set_overlay_active(window.label(), active);
     Ok(())
 }
 
 #[tauri::command]
 async fn activate_web_tab(
     app: AppHandle,
+    window: Window,
     state: State<'_, RuntimeState>,
     tab_id: String,
     url: String,
@@ -86,24 +98,77 @@ async fn activate_web_tab(
 ) -> Result<(), String> {
     state
         .browser
-        .activate_web_tab(&app, &tab_id, &url, &session_id)
+        .activate_web_tab(&app, window.label(), &tab_id, &url, &session_id)
 }
 
 #[tauri::command]
 async fn navigate_tab(
     app: AppHandle,
+    window: Window,
     state: State<'_, RuntimeState>,
     tab_id: String,
     url: String,
     session_id: String,
 ) -> Result<String, String> {
-    state.browser.navigate_tab(&app, &tab_id, &url, &session_id)
+    state
+        .browser
+        .navigate_tab(&app, window.label(), &tab_id, &url, &session_id)
 }
 
 #[tauri::command]
-async fn deactivate_web_views(state: State<'_, RuntimeState>) -> Result<(), String> {
-    state.browser.deactivate_web_views();
+async fn deactivate_web_views(
+    window: Window,
+    state: State<'_, RuntimeState>,
+) -> Result<(), String> {
+    state.browser.deactivate_web_views(window.label());
     Ok(())
+}
+
+#[tauri::command]
+async fn open_workspace_window(
+    app: AppHandle,
+    state: State<'_, RuntimeState>,
+    workspace_id: String,
+) -> Result<(), String> {
+    state.browser.open_workspace_window(&app, &workspace_id)
+}
+
+#[tauri::command]
+async fn close_workspace_window(
+    state: State<'_, RuntimeState>,
+    workspace_id: String,
+) -> Result<(), String> {
+    state.browser.close_workspace_window(&workspace_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn focus_workspace_window(
+    app: AppHandle,
+    state: State<'_, RuntimeState>,
+    workspace_id: String,
+) -> Result<(), String> {
+    state.browser.focus_workspace_window(&app, &workspace_id);
+    Ok(())
+}
+
+#[tauri::command]
+fn list_workspace_windows(state: State<'_, RuntimeState>) -> Vec<String> {
+    state.browser.workspace_window_ids()
+}
+
+#[tauri::command]
+fn list_popouts(state: State<'_, RuntimeState>) -> Vec<String> {
+    state.browser.popped_tab_ids()
+}
+
+#[tauri::command]
+fn set_window_icon(window: Window, rgba: Vec<u8>, size: u32) -> Result<(), String> {
+    // The main window keeps the app icon.
+    if !is_workspace_window(window.label()) {
+        return Ok(());
+    }
+    window_icon::set(&window, rgba, size)
 }
 
 #[tauri::command]
@@ -136,12 +201,15 @@ async fn tab_set_zoom(
 #[tauri::command]
 async fn pop_out_tab(
     app: AppHandle,
+    window: Window,
     state: State<'_, RuntimeState>,
     tab_id: String,
     url: String,
     session_id: String,
 ) -> Result<(), String> {
-    state.browser.pop_out_tab(&app, &tab_id, &url, &session_id)
+    state
+        .browser
+        .pop_out_tab(&app, window.label(), &tab_id, &url, &session_id)
 }
 
 #[tauri::command]
@@ -284,16 +352,26 @@ fn read_custom_icon(state: State<'_, RuntimeState>, file_name: String) -> Result
     read_custom_icon_data_url(state.browser.data_dir(), &file_name)
 }
 
+/// `source` is the app's theme setting. `workspace_theme` is that of the workspace the window
+/// is showing, which may override it for the title bar.
 #[tauri::command]
-fn set_theme_source(window: Window, source: String) -> Result<(), String> {
-    let theme = match source.as_str() {
+fn set_theme_source(
+    window: Window,
+    source: String,
+    workspace_theme: String,
+) -> Result<(), String> {
+    let parse = |name: &str| match name {
         "light" => Some(Theme::Light),
         "dark" => Some(Theme::Dark),
         _ => None,
     };
     window
-        .set_theme(theme)
-        .map_err(|e| format!("Failed to set theme: {}", e))
+        .set_theme(parse(&source))
+        .map_err(|e| format!("Failed to set theme: {}", e))?;
+    if let Some(theme) = parse(&workspace_theme).or_else(|| window.theme().ok()) {
+        title_bar::apply(&window, theme);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -306,12 +384,15 @@ fn set_shell_zoom(
     webview
         .set_zoom(clamped)
         .map_err(|e| format!("Failed to set zoom factor: {}", e))?;
-    state.browser.set_shell_zoom(clamped);
+    state
+        .browser
+        .set_shell_zoom(webview.window().label(), clamped);
     Ok(())
 }
 
 #[tauri::command]
 async fn vault_fill_login(
+    window: Window,
     runtime: State<'_, RuntimeState>,
     vault: State<'_, VaultManager>,
     entry_id: String,
@@ -319,7 +400,7 @@ async fn vault_fill_login(
     let (username, password) = vault.get_entry_credentials(&entry_id)?;
     runtime
         .browser
-        .fill_credentials_in_active_tab(&username, &password)
+        .fill_credentials_in_active_tab(window.label(), &username, &password)
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -455,8 +536,26 @@ pub fn run() {
                     st.browser.on_popout_resized(window.label(), *size);
                 }
             }
+            WindowEvent::CloseRequested { api, .. } if is_workspace_window(window.label()) => {
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                let label = window.label().to_owned();
+                tauri::async_runtime::spawn_blocking(move || {
+                    std::thread::sleep(CLOSE_GRACE);
+                    if let Some(st) = app.try_state::<RuntimeState>() {
+                        st.browser.on_workspace_window_closed(&label);
+                    }
+                });
+            }
+            WindowEvent::Resized(size) if is_workspace_window(window.label()) => {
+                if let Some(st) = window.app_handle().try_state::<RuntimeState>() {
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    st.browser
+                        .on_window_resized(window.label(), size.width, size.height, minimized);
+                }
+            }
             WindowEvent::CloseRequested { api, .. } => {
-                if window.label() == "main" {
+                if window.label() == MAIN_WINDOW {
                     let app = window.app_handle();
                     if let Some(st) = app.try_state::<RuntimeState>() {
                         if !st.is_quitting.load(Ordering::SeqCst) && st.browser.is_close_to_tray() {
@@ -467,21 +566,25 @@ pub fn run() {
                         }
                         st.browser.shutdown();
                     }
-                    // Popped-out tabs must not keep the app running without its main window.
+                    // Other windows must not keep the app running without its main window.
                     for other in app.windows().values() {
-                        if is_popout_window(other.label()) {
+                        if is_popout_window(other.label()) || is_workspace_window(other.label()) {
                             let _ = other.destroy();
                         }
                     }
                 }
             }
             WindowEvent::Resized(size) => {
-                if window.label() == "main" {
+                if window.label() == MAIN_WINDOW {
                     let app = window.app_handle();
                     let minimized = window.is_minimized().unwrap_or(false);
                     if let Some(st) = app.try_state::<RuntimeState>() {
-                        st.browser
-                            .on_window_resized(size.width, size.height, minimized);
+                        st.browser.on_window_resized(
+                            MAIN_WINDOW,
+                            size.width,
+                            size.height,
+                            minimized,
+                        );
                     }
                     if minimized {
                         if let Some(vm) = app.try_state::<VaultManager>() {
@@ -491,10 +594,10 @@ pub fn run() {
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
-                if window.label() == "main" {
+                if window.label() == MAIN_WINDOW || is_workspace_window(window.label()) {
                     let app = window.app_handle();
                     if let Some(st) = app.try_state::<RuntimeState>() {
-                        st.browser.invalidate_physical_insets();
+                        st.browser.invalidate_physical_insets(window.label());
                     }
                     let _ = app.emit("window-restored", ());
                 }
@@ -517,6 +620,12 @@ pub fn run() {
             pop_out_tab,
             dock_tab,
             focus_popout,
+            list_popouts,
+            open_workspace_window,
+            close_workspace_window,
+            focus_workspace_window,
+            list_workspace_windows,
+            set_window_icon,
             hibernate_tab,
             hibernate_all_inactive,
             get_memory_usage,
