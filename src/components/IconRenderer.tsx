@@ -270,6 +270,7 @@ export const IconRenderer: React.FC<IconRendererProps> = ({
     if (activeSrc) {
       return (
         <img
+          className="favicon-img"
           src={activeSrc}
           alt=""
           width={size}

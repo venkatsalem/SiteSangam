@@ -450,19 +450,23 @@ button:disabled {
   background: transparent;
   color: var(--text-secondary);
   flex: 0 1 210px;
-  min-width: 64px;
+  /* Wide enough that the name stays readable. Tabs that don't fit scroll instead. */
+  min-width: 112px;
   max-width: 210px;
   overflow: hidden;
   cursor: pointer;
   container-type: inline-size;
 }
 
+/* Pinned tabs are exactly as wide as their name needs, and are not squeezed. */
 .tab-pill.pinned {
-  flex-basis: 150px;
-  max-width: 150px;
-  min-width: 40px;
+  flex: 0 0 auto;
+  max-width: 160px;
+  min-width: 0;
   padding: 0 10px;
   background: var(--bg-elevated);
+  /* A size container cannot take its width from its content. */
+  container-type: normal;
 }
 
 .tab-pill:hover {
@@ -501,12 +505,23 @@ button:disabled {
   font-size: 12.5px;
 }
 
-/* Narrow tabs collapse to icon + close (Chrome-style) instead of squeezing text to a sliver. */
-@container (max-width: 92px) {
-  .tab-title,
+/* Pinned and narrow tabs drop the moon to make room for the name; the dimmed tab still shows
+   it is asleep. */
+.tab-pill.pinned .tab-hibernated-icon {
+  display: none;
+}
+
+@container (max-width: 130px) {
   .tab-hibernated-icon {
     display: none;
   }
+}
+
+/* A light backing so dark site icons do not vanish into the dark theme. */
+[data-theme='dark'] .favicon-img {
+  box-sizing: content-box;
+  padding: 1px;
+  background: #e8eaed;
 }
 
 .tab-close-btn {
@@ -566,7 +581,8 @@ button:disabled {
   display: flex;
   align-items: center;
   height: 100%;
-  flex: 0 1 560px;
+  /* Narrower windows give more of the row to the tabs. */
+  flex: 0 1 clamp(480px, 44cqw, 560px);
   min-width: 0;
   margin-left: 4px;
   padding-left: 10px;
