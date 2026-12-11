@@ -21,6 +21,8 @@ use crate::downloads::{self, DownloadTracker};
 #[cfg(windows)]
 use crate::downloads_windows;
 #[cfg(windows)]
+use crate::page_menu_windows;
+#[cfg(windows)]
 use crate::force_download_windows;
 use crate::memory;
 
@@ -1856,6 +1858,7 @@ impl BrowserManager {
                     tab_id_win.clone(),
                     view_label_win,
                 );
+                page_menu_windows::attach(&platform);
                 let on_navigate: Box<dyn Fn()> = Box::new(move || {
                     mgr_win.mark_loading(&tab_id_win);
                 });

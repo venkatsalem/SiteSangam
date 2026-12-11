@@ -5,6 +5,8 @@ mod adblock_macos;
 mod adblock_windows;
 #[cfg(windows)]
 mod devtools_windows;
+#[cfg(windows)]
+mod page_menu_windows;
 mod downloads;
 #[cfg(windows)]
 mod downloads_windows;
