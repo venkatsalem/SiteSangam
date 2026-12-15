@@ -494,6 +494,8 @@ impl BrowserManager {
                 let (id, target) = self.reserve_download_destination(destination, None);
                 let url_str = url.to_string();
                 self.downloads.record_url_mapping(&url_str, &id, &target);
+                #[cfg(target_os = "macos")]
+                crate::downloads_macos::note_started(app, &url_str, &id);
                 *destination = target.clone();
                 self.on_download_started(app, tab_id, view_label, &id, &target, 0, None);
                 true
@@ -501,6 +503,8 @@ impl BrowserManager {
             DownloadEvent::Finished { url, path, success } => {
                 let url_str = url.to_string();
                 let (id, saved) = self.downloads.ended_by_url(&url_str, path, success);
+                #[cfg(target_os = "macos")]
+                crate::downloads_macos::forget(&id);
                 let mut close_wv: Option<Webview> = None;
 
                 {
@@ -1800,6 +1804,11 @@ impl BrowserManager {
         let webview = host_win
             .add_child(builder, pos, size)
             .map_err(|e| format!("Failed to create browser view: {}", e))?;
+        #[cfg(target_os = "macos")]
+        {
+            crate::downloads_macos::install();
+            crate::page_menu_macos::install();
+        }
 
         let (theme, download_dir) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());

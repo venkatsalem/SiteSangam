@@ -38,6 +38,7 @@ import { createWorkspaceShortcut, setWorkspaceWindowIcon } from './lib/workspace
 
 // Windows draws no title bar for this app; macOS keeps its own.
 const isWindows = navigator.userAgent.includes('Windows');
+const isMac = navigator.userAgent.includes('Mac');
 
 const THEME_CHOICES = ['system', 'light', 'dark'] as const;
 
@@ -1307,7 +1308,7 @@ export const App: React.FC = () => {
 
     const items: ContextMenuItem[] = [
       ...(windowItem ? [windowItem] : []),
-      ...(isWindows
+      ...(isWindows || isMac
         ? [
             {
               id: 'ws-shortcut',
@@ -1319,7 +1320,7 @@ export const App: React.FC = () => {
       {
         id: 'ws-rename',
         label: 'Rename...',
-        separatorBefore: windowItem !== null || isWindows,
+        separatorBefore: windowItem !== null || isWindows || isMac,
         onSelect: () =>
           openPrompt({ kind: 'rename-workspace', workspaceId: ws.id, initialValue: ws.name }),
       },
@@ -1830,6 +1831,11 @@ export const App: React.FC = () => {
   return (
     <div className="app-frame">
     {isWindows && <TitleBar workspace={activeWorkspace} notice={notice} />}
+    {!isWindows && notice && (
+      <div className="floating-notice" role="status">
+        {notice}
+      </div>
+    )}
     <div className="app-layout">
       {!windowWorkspaceId && (
         <WorkspaceSidebar

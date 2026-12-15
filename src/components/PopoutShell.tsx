@@ -103,6 +103,18 @@ export const PopoutShell: React.FC = () => {
     };
   }, [pushBounds]);
 
+  // On macOS the title/Bring Back bar only appears once the tab info arrives, which moves
+  // the content area down; report the new bounds so the page does not cover the bar.
+  useEffect(() => {
+    if (!info) return;
+    const raf = window.requestAnimationFrame(pushBounds);
+    const timer = window.setTimeout(pushBounds, 60);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [info, pushBounds]);
+
   return (
     <div className="app-frame popout-frame">
       {isWindows && (
@@ -112,6 +124,18 @@ export const PopoutShell: React.FC = () => {
             info ? () => void siteSangamApi.dockTab(info.tabId).catch(() => {}) : undefined
           }
         />
+      )}
+      {!isWindows && info && (
+        <div className="popout-mac-bar">
+          <span className="popout-mac-title">{title || info.title}</span>
+          <button
+            type="button"
+            title="Bring tab back to its window"
+            onClick={() => void siteSangamApi.dockTab(info.tabId).catch(() => {})}
+          >
+            Bring Tab Back
+          </button>
+        </div>
       )}
       <div className="content-stage" ref={stageRef} />
     </div>

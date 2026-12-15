@@ -1475,3 +1475,38 @@ button:disabled {
   font-size: 11px;
   color: var(--text-muted);
 }
+
+/* macOS keeps its own title bar, so confirmations float over the window instead. */
+.floating-notice {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  max-width: 60%;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-chrome);
+  color: var(--success);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.popout-mac-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-chrome);
+  font-size: 12px;
+}
+
+.popout-mac-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -5,9 +5,13 @@ mod adblock_macos;
 mod adblock_windows;
 #[cfg(windows)]
 mod devtools_windows;
+#[cfg(target_os = "macos")]
+mod page_menu_macos;
 #[cfg(windows)]
 mod page_menu_windows;
 mod downloads;
+#[cfg(target_os = "macos")]
+mod downloads_macos;
 #[cfg(windows)]
 mod downloads_windows;
 #[cfg(windows)]
@@ -390,7 +394,17 @@ async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to cancel download: {}", e))?;
         let _ = receiver.recv().await;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let (sender, mut receiver) = tauri::async_runtime::channel(1);
+        app.run_on_main_thread(move || {
+            let ok = downloads_macos::cancel_on_main_thread(&id);
+            let _ = sender.try_send(ok);
+        })
+        .map_err(|e| format!("Failed to cancel download: {}", e))?;
+        let _ = receiver.recv().await;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, id);
     }
