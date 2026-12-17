@@ -21,6 +21,8 @@ export interface Workspace {
   activeTabId: string | null;
   /** Light or dark for this workspace. `system` follows the app setting. */
   theme?: ThemePreference;
+  /** Whether the location bar is shown below the tab row for this workspace. */
+  showLocationBar?: boolean;
 }
 
 export interface TabItem {
@@ -165,7 +167,6 @@ export interface VaultEntryInput {
 export interface VaultStatus {
   exists: boolean;
   unlocked: boolean;
-  autoLockMinutes: number;
 }
 
 export type VaultResult =

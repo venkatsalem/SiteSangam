@@ -49,6 +49,9 @@ pub struct Workspace {
     /// Light or dark for this workspace. `System` follows the app setting.
     #[serde(default)]
     pub theme: ThemePreference,
+    /// Whether the location bar is shown below the tab row. Off by default.
+    #[serde(default)]
+    pub show_location_bar: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,7 +286,6 @@ pub struct VaultEntryInput {
 pub struct VaultStatus {
     pub exists: bool,
     pub unlocked: bool,
-    pub auto_lock_minutes: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]

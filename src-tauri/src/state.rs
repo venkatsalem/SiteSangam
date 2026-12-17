@@ -14,6 +14,9 @@ use crate::types::{
 const STATE_FILE_NAME: &str = "sitesangam-state.json";
 
 pub fn resolve_app_data_dir(app: &AppHandle) -> PathBuf {
+    if let Some(dir) = std::env::var_os("SITESANGAM_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     app.path().app_data_dir().unwrap_or_else(|_| {
         dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -90,6 +93,7 @@ pub fn default_app_state() -> AppStatePayload {
             },
             active_tab_id: Some(tab_id.clone()),
             theme: Default::default(),
+            show_location_bar: false,
         }],
         tabs: vec![TabItem {
             id: tab_id,
@@ -285,5 +289,19 @@ mod tests {
         assert_eq!(tabs[1].pinned_url.as_deref(), Some("https://b.test/"));
         assert_eq!(tabs[2].url, "https://c.test/page");
         assert_eq!(tabs[2].pinned_url, None);
+    }
+
+    #[test]
+    fn workspace_location_bar_defaults_off_for_existing_state() {
+        let mut state = default_app_state();
+        assert!(!state.workspaces[0].show_location_bar);
+
+        let mut value = serde_json::to_value(&state).unwrap();
+        value["workspaces"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("showLocationBar");
+        state = serde_json::from_value(value).unwrap();
+        assert!(!state.workspaces[0].show_location_bar);
     }
 }

@@ -725,11 +725,6 @@ pub fn run() {
                             minimized,
                         );
                     }
-                    if minimized {
-                        if let Some(vm) = app.try_state::<VaultManager>() {
-                            vm.lock_with_reason(app, "minimized");
-                        }
-                    }
                 }
             }
             WindowEvent::ScaleFactorChanged { .. }
@@ -794,7 +789,6 @@ pub fn run() {
             vault::vault_remove,
             vault::vault_change_master,
             vault::vault_copy_secret,
-            vault::vault_touch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SiteSangam Tauri application");

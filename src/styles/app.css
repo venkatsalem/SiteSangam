@@ -675,18 +675,48 @@ button:disabled {
   background: var(--bg-selected);
 }
 
-/* Address / Navigation Toolbar: lives inside the tab bar row (see TabBar children). */
-.nav-toolbar {
+/* Compact tab-row action buttons (location bar lives in its own row below when toggled on). */
+.tab-actions {
   display: flex;
   align-items: center;
   height: 100%;
-  /* Narrower windows give more of the row to the tabs. */
-  flex: 0 1 clamp(370px, 34cqw, 450px);
+  flex: 0 1 auto;
   min-width: 0;
   margin-left: 4px;
   padding-left: 10px;
   gap: 6px;
   border-left: 1px solid var(--border-chrome);
+}
+
+/* Note header slot in the tab bar row (see NoteView portal). */
+.nav-toolbar {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  /* Narrower windows give more of the row to the tabs. */
+  flex: 0 1 clamp(300px, 34cqw, 420px);
+  min-width: 0;
+  margin-left: 4px;
+  padding-left: 10px;
+  gap: 6px;
+  border-left: 1px solid var(--border-chrome);
+}
+
+/* Per-workspace location bar row shown below the tab bar when toggled on. */
+.location-bar {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 8px;
+  gap: 6px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-chrome);
+  flex-shrink: 0;
+}
+
+.location-bar .url-form {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .url-form {

@@ -212,9 +212,7 @@ export const siteSangamApi = {
       invoke<VaultResult>('vault_change_master', { current, next }),
     copySecret: (text: string) => invoke<void>('vault_copy_secret', { text }),
     fillLogin: (entryId: string) => invoke<void>('vault_fill_login', { entryId }),
-    touch: () => {
-      void invoke<void>('vault_touch').catch(() => {});
-    },
     onLocked: (cb: (reason: string) => void) => safeListen<string>('vault-locked', cb),
+    onUnlocked: (cb: () => void) => safeListen<void>('vault-unlocked', () => cb()),
   },
 };

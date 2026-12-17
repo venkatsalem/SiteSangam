@@ -7,6 +7,7 @@ import {
   Shield,
   ShieldCheck,
   ShieldOff,
+  TextCursorInput,
   X,
   Zap,
 } from 'lucide-react';
@@ -142,7 +143,6 @@ export const App: React.FC = () => {
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>({
     exists: false,
     unlocked: false,
-    autoLockMinutes: 5,
   });
 
   const [vaultOpen, setVaultOpen] = useState(false);
@@ -169,6 +169,7 @@ export const App: React.FC = () => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const urlFocusedRef = useRef(false);
+  const pendingFocusUrlRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   /** The state last exchanged with the backend. Saves send only what changed since. */
   const syncedStateRef = useRef<AppStatePayload | null>(null);
@@ -482,6 +483,9 @@ export const App: React.FC = () => {
     const unsubLock = siteSangamApi.vault.onLocked(() => {
       void siteSangamApi.vault.status().then(setVaultStatus).catch(() => {});
     });
+    const unsubUnlock = siteSangamApi.vault.onUnlocked(() => {
+      void siteSangamApi.vault.status().then(setVaultStatus).catch(() => {});
+    });
 
     return () => {
       if (restoreRafId !== null) window.cancelAnimationFrame(restoreRafId);
@@ -493,6 +497,7 @@ export const App: React.FC = () => {
       unsubCloseDlTab();
       unsubRestored();
       unsubLock();
+      unsubUnlock();
     };
   }, [handleOpenUrlInNewTab, ownsTab, persistFunctional, pushStageBounds]);
 
@@ -616,6 +621,8 @@ export const App: React.FC = () => {
     );
   }, [appState, windowedIds]);
 
+  const showLocationBar = Boolean(activeWorkspace?.showLocationBar);
+
   // A workspace can have a theme of its own; otherwise it follows the app setting.
   const appTheme = appState?.settings.theme ?? 'system';
   const workspaceTheme = activeWorkspace?.theme ?? 'system';
@@ -702,7 +709,14 @@ export const App: React.FC = () => {
       ro.disconnect();
       window.removeEventListener('resize', scheduleStageBoundsSync);
     };
-  }, [appState !== null, activeTab?.kind, pushStageBounds]);
+  }, [appState !== null, activeTab?.kind, showLocationBar, pushStageBounds]);
+
+  useEffect(() => {
+    if (!showLocationBar || !pendingFocusUrlRef.current) return;
+    pendingFocusUrlRef.current = false;
+    urlInputRef.current?.focus();
+    urlInputRef.current?.select();
+  }, [showLocationBar, activeTab?.id]);
 
   const handleRailResizeStart = useCallback(
     (e: React.MouseEvent) => {
@@ -807,6 +821,18 @@ export const App: React.FC = () => {
     pushStageBounds,
     showError,
   ]);
+
+  const setWorkspaceLocationBar = useCallback(
+    (wsId: string, show: boolean) => {
+      persistFunctional((prev) => ({
+        ...prev,
+        workspaces: prev.workspaces.map((w) =>
+          w.id === wsId ? { ...w, showLocationBar: show } : w
+        ),
+      }));
+    },
+    [persistFunctional]
+  );
 
   const handleSelectWorkspace = (wsId: string) => {
     if (!appState) return;
@@ -1195,6 +1221,7 @@ export const App: React.FC = () => {
         defaultSessionId: defaultSess,
         icon: { kind: 'lucide', value: 'Layers' },
         activeTabId: tabId,
+        showLocationBar: false,
       };
       const starterTab: TabItem = {
         id: tabId,
@@ -1370,6 +1397,12 @@ export const App: React.FC = () => {
             setWakeCounter((c) => c + 1);
           },
         })),
+      },
+      {
+        id: 'ws-location-bar',
+        label: 'Show Location Bar',
+        checked: Boolean(ws.showLocationBar),
+        onSelect: () => setWorkspaceLocationBar(ws.id, !ws.showLocationBar),
       },
     ];
 
@@ -1757,8 +1790,14 @@ export const App: React.FC = () => {
         }
       } else if (key === 'l') {
         e.preventDefault();
-        urlInputRef.current?.focus();
-        urlInputRef.current?.select();
+        if (activeTab?.kind !== 'web' || !activeWorkspace) return;
+        if (!showLocationBar) {
+          pendingFocusUrlRef.current = true;
+          setWorkspaceLocationBar(activeWorkspace.id, true);
+        } else {
+          urlInputRef.current?.focus();
+          urlInputRef.current?.select();
+        }
       } else if (key === 'y' && e.shiftKey) {
         e.preventDefault();
         setVaultOpen((v) => !v);
@@ -1768,6 +1807,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeTab,
+    activeWorkspace,
     closedNotesOpen,
     downloadsOpen,
     handleCloseTab,
@@ -1776,7 +1816,9 @@ export const App: React.FC = () => {
     memoryOpen,
     promptModal,
     sessionsOpen,
+    setWorkspaceLocationBar,
     settingsOpen,
+    showLocationBar,
     vaultOpen,
   ]);
 
@@ -1890,34 +1932,21 @@ export const App: React.FC = () => {
           poppedTabIds={poppedTabIds}
         >
         {activeTab && activeTab.kind === 'web' && (
-          <div className="nav-toolbar">
-            <form
-              className="url-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (urlInput.trim()) {
-                  void handleNavigateTab(activeTab.id, urlInput);
-                }
-              }}
+          <div className="tab-actions">
+            <button
+              type="button"
+              className={`toolbar-pill-btn icon-only ${showLocationBar ? 'active' : ''}`}
+              aria-label={showLocationBar ? 'Hide Location Bar' : 'Show Location Bar'}
+              aria-pressed={showLocationBar}
+              onClick={() => setWorkspaceLocationBar(activeWorkspace.id, !showLocationBar)}
+              title={
+                showLocationBar
+                  ? 'Hide location bar for this workspace (Ctrl/Cmd+L)'
+                  : 'Show location bar below tabs for this workspace (Ctrl/Cmd+L)'
+              }
             >
-              {activeTab.url.startsWith('https://') && (
-                <Lock size={12} style={{ color: 'var(--success)', flexShrink: 0 }} />
-              )}
-              <input
-                ref={urlInputRef}
-                type="text"
-                className="url-input"
-                value={urlInput}
-                onFocus={() => {
-                  urlFocusedRef.current = true;
-                }}
-                onBlur={() => {
-                  urlFocusedRef.current = false;
-                }}
-                onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Enter URL or search DuckDuckGo..."
-              />
-            </form>
+              <TextCursorInput size={13} strokeWidth={2} />
+            </button>
 
             <button
               type="button"
@@ -2027,6 +2056,38 @@ export const App: React.FC = () => {
           onOpenHistory={() => setDownloadsOpen(true)}
         />
         </TabBar>
+
+        {showLocationBar && activeTab && activeTab.kind === 'web' && (
+          <div className="location-bar">
+            <form
+              className="url-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (urlInput.trim()) {
+                  void handleNavigateTab(activeTab.id, urlInput);
+                }
+              }}
+            >
+              {activeTab.url.startsWith('https://') && (
+                <Lock size={12} style={{ color: 'var(--success)', flexShrink: 0 }} />
+              )}
+              <input
+                ref={urlInputRef}
+                type="text"
+                className="url-input"
+                value={urlInput}
+                onFocus={() => {
+                  urlFocusedRef.current = true;
+                }}
+                onBlur={() => {
+                  urlFocusedRef.current = false;
+                }}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="Enter URL or search DuckDuckGo..."
+              />
+            </form>
+          </div>
+        )}
 
         {/* The main window shows errors in its sidebar. */}
         {windowWorkspaceId && errorToast && (

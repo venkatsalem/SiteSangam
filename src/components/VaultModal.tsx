@@ -226,7 +226,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       else next.add(id);
       return next;
     });
-    siteSangamApi.vault.touch();
   };
 
   return (
@@ -239,9 +238,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       <div
         className="modal-card"
         style={{ maxWidth: 640 }}
-        onClick={() => {
-          siteSangamApi.vault.touch();
-        }}
       >
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -412,7 +408,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Auto-locks after {status.autoLockMinutes} minutes idle or on minimize.
+                  Stays unlocked until you lock it or quit SiteSangam.
                 </span>
                 <button type="button" className="primary-btn" onClick={openNewForm}>
                   <Plus size={14} />
