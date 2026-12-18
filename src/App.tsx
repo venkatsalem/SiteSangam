@@ -171,6 +171,7 @@ export const App: React.FC = () => {
   const urlFocusedRef = useRef(false);
   const pendingFocusUrlRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+  const saveInFlightRef = useRef(0);
   /** The state last exchanged with the backend. Saves send only what changed since. */
   const syncedStateRef = useRef<AppStatePayload | null>(null);
   const errorTimerRef = useRef<number | null>(null);
@@ -216,10 +217,16 @@ export const App: React.FC = () => {
     const base = syncedStateRef.current;
     if (!next || !base || next === base) return Promise.resolve();
     syncedStateRef.current = next;
-    return siteSangamApi.saveAppState(next, base).catch(() => {
-      // Send these changes again with the next save.
-      if (syncedStateRef.current === next) syncedStateRef.current = base;
-    });
+    saveInFlightRef.current += 1;
+    return siteSangamApi
+      .saveAppState(next, base)
+      .catch(() => {
+        // Send these changes again with the next save.
+        if (syncedStateRef.current === next) syncedStateRef.current = base;
+      })
+      .finally(() => {
+        saveInFlightRef.current = Math.max(0, saveInFlightRef.current - 1);
+      });
   }, []);
 
   const scheduleSave = useCallback(
@@ -239,8 +246,8 @@ export const App: React.FC = () => {
   const menuOpenRef = useRef(false);
   const heldStateRef = useRef<AppStatePayload | null>(null);
   const adoptState = useCallback((incoming: AppStatePayload) => {
-    // This window has changes still to send. Saving them brings back the combined result.
-    if (saveTimerRef.current !== null) return;
+    // This window has changes still to send or finish saving.
+    if (saveTimerRef.current !== null || saveInFlightRef.current > 0) return;
     if (menuOpenRef.current) {
       heldStateRef.current = incoming;
       return;
@@ -1872,7 +1879,17 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-frame">
-    {isWindows && <TitleBar workspace={activeWorkspace} notice={notice} />}
+    {isWindows && (
+      <TitleBar
+        workspace={activeWorkspace}
+        workspaces={windowWorkspaceId ? undefined : appState.workspaces}
+        activeWorkspaceId={activeWorkspace.id}
+        windowedIds={windowedIds}
+        onSelectWorkspace={windowWorkspaceId ? undefined : handleSelectWorkspace}
+        onWorkspaceContextMenu={windowWorkspaceId ? undefined : handleWorkspaceContextMenu}
+        notice={notice}
+      />
+    )}
     {!isWindows && notice && (
       <div className="floating-notice" role="status">
         {notice}

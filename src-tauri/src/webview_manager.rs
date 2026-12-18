@@ -1361,7 +1361,7 @@ impl BrowserManager {
             if !overlay {
                 if let Some((pos, size)) = self.resolve_physical_bounds(window, bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
-                    let _ = wv.show();
+                    self.show_if_still_selected(window, &wv);
                     return Ok(());
                 }
             }
@@ -1442,7 +1442,7 @@ impl BrowserManager {
             } else if can_show {
                 if let Some((pos, size)) = self.resolve_physical_bounds(window, bounds, insets) {
                     apply_webview_bounds(&wv, pos, size);
-                    let _ = wv.show();
+                    self.show_if_still_selected(window, &wv);
                 }
             } else {
                 let _ = wv.hide();
@@ -1810,7 +1810,7 @@ impl BrowserManager {
             crate::page_menu_macos::install();
         }
 
-        let (theme, download_dir) = {
+        let (theme, download_dir, still_selected_and_visible) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(tab) = guard.app_state.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.url = url_str.to_owned();
@@ -1840,13 +1840,28 @@ impl BrowserManager {
                     host: window.to_owned(),
                 },
             );
-            (theme, guard.app_state.settings.download_dir.clone())
+            // Re-check after add_child: the user may have switched workspaces or tabs while
+            // the new WebView2 was initializing.
+            let visible_now = should_show
+                && guard
+                    .stages
+                    .get(window)
+                    .is_some_and(|s| s.can_show() && s.active_web_tab_id.as_deref() == Some(tab_id))
+                && guard
+                    .live_views
+                    .get(tab_id)
+                    .is_some_and(|lv| lv.label == label && lv.popout.is_none() && lv.host == window);
+            (
+                theme,
+                guard.app_state.settings.download_dir.clone(),
+                visible_now,
+            )
         };
 
-        if !should_show {
+        if !still_selected_and_visible {
             let _ = webview.hide();
         } else {
-            let _ = webview.show();
+            self.show_if_still_selected(window, &webview);
         }
 
         #[cfg(windows)]

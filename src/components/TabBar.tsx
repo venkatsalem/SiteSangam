@@ -149,11 +149,11 @@ export const TabBar: React.FC<TabBarProps> = ({
 
   useEffect(() => {
     measureOverflow();
-  }, [measureOverflow, tabs.length]);
+  }, [measureOverflow, tabs]);
 
   useEffect(() => {
     revealActiveTab();
-  }, [activeTabId, revealActiveTab]);
+  }, [activeTabId, tabs, revealActiveTab]);
 
   const tabMenuItems = useMemo<ContextMenuItem[]>(() => {
     const build = (tab: TabItem, sectionTitle?: string): ContextMenuItem => ({

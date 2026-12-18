@@ -5,8 +5,9 @@
   --bg-surface: #141923;
   --bg-elevated: #1b2230;
   /* App frame (rail, tab bar, address bar): deeper than typical dark sites so the page stands apart. */
-  --bg-chrome: #090c12;
-  --border-chrome: rgba(148, 163, 184, 0.3);
+  --bg-chrome: #0f141d;
+  --bg-titlebar: #070a0f;
+  --border-chrome: rgba(148, 163, 184, 0.24);
   --bg-hover: rgba(148, 163, 184, 0.11);
   /* Window controls sit on the darkest chrome, where the body hover tint is too faint. */
   --titlebar-hover: rgba(148, 163, 184, 0.24);
@@ -33,7 +34,8 @@
   --bg-surface: #ffffff;
   --bg-elevated: #f8fafc;
   /* App frame: cool grey so white pages stand apart. */
-  --bg-chrome: #f3f3f3;
+  --bg-chrome: #f3f4f6;
+  --bg-titlebar: #dfe3eb;
   --border-chrome: #dde2ea;
   --bg-hover: rgba(15, 23, 42, 0.07);
   /* Window controls need a clearer hover than body buttons on the light chrome. */
@@ -111,26 +113,136 @@ button:disabled {
 .title-bar {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   position: relative;
-  height: 44px;
+  height: 42px;
   flex-shrink: 0;
   /* Above dialogs, so the window can still be moved and closed. */
   z-index: 1600;
+  background: var(--bg-titlebar);
+}
+
+.popout-frame .title-bar {
   background: var(--bg-chrome);
   border-bottom: 1px solid var(--border-chrome);
 }
 
-/* Left-aligned, and lets drags through to the bar underneath. */
+.title-bar-tabs-wrap {
+  display: flex;
+  align-items: flex-end;
+  min-width: 0;
+  flex: 0 1 auto;
+  height: 100%;
+  padding-left: 2px;
+}
+
+.title-bar-workspaces {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 100%;
+  min-width: 0;
+  padding: 0 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.title-bar-workspaces::-webkit-scrollbar {
+  display: none;
+}
+
+.title-bar-ws-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 10px 10px 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  max-width: 190px;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+/* Subtle divider between inactive tabs, hidden next to active or hovered tabs. */
+.title-bar-ws-tab:not(.active) + .title-bar-ws-tab:not(.active)::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 9px;
+  bottom: 9px;
+  width: 1px;
+  background: var(--border-strong);
+  pointer-events: none;
+}
+
+.title-bar-ws-tab:not(.active):hover + .title-bar-ws-tab:not(.active)::before,
+.title-bar-ws-tab:not(.active) + .title-bar-ws-tab:not(.active):hover::before {
+  opacity: 0;
+}
+
+.title-bar-ws-tab:not(.active):hover {
+  height: 30px;
+  margin-bottom: 2px;
+  border-radius: 8px;
+  background: var(--titlebar-hover);
+  color: var(--text-primary);
+}
+
+.title-bar-ws-tab.active {
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Chrome-style outward curves connecting the active tab into the chrome below. */
+.title-bar-ws-tab.active::before,
+.title-bar-ws-tab.active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+
+.title-bar-ws-tab.active::before {
+  left: -10px;
+  background: radial-gradient(circle at 0 0, transparent 10px, var(--bg-chrome) 10.5px);
+}
+
+.title-bar-ws-tab.active::after {
+  right: -10px;
+  background: radial-gradient(circle at 10px 0, transparent 10px, var(--bg-chrome) 10.5px);
+}
+
+.title-bar-ws-tab.windowed > :not(.title-bar-ws-windowed) {
+  opacity: 0.6;
+}
+
+.title-bar-ws-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.title-bar-ws-windowed {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+/* Left-aligned single title (for standalone workspace and pop-out windows). */
 .title-bar-workspace {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-left: 12px;
-  margin-right: auto;
   min-width: 0;
-  /* Leave room for the window controls, including a tab window's extra button. */
-  max-width: calc(100% - 220px);
   font-size: 15px;
   font-weight: 600;
   pointer-events: none;
@@ -142,11 +254,18 @@ button:disabled {
   white-space: nowrap;
 }
 
+.title-bar-drag-spacer {
+  flex: 1 0 48px;
+  min-width: 48px;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+}
+
 .title-bar-notice {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: calc(50% - 120px);
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowDownToLine, Copy, Minus, Square, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AppWindow, ArrowDownToLine, Copy, Minus, Square, X } from 'lucide-react';
 import type { Workspace } from '../../shared/types';
 import { siteSangamApi } from '../lib/siteSangamApi';
 import { IconRenderer } from './IconRenderer';
@@ -7,6 +7,12 @@ import { IconRenderer } from './IconRenderer';
 interface TitleBarProps {
   /** The workspace this window is showing. */
   workspace?: Workspace | null;
+  /** When provided (main window), shows all workspaces as tabs in the title bar. */
+  workspaces?: Workspace[];
+  activeWorkspaceId?: string;
+  windowedIds?: ReadonlySet<string>;
+  onSelectWorkspace?: (id: string) => void;
+  onWorkspaceContextMenu?: (e: React.MouseEvent, ws: Workspace) => void;
   /** Used instead of a workspace name in a tab's own window. */
   title?: string | null;
   /** A short confirmation shown for a moment. */
@@ -18,11 +24,18 @@ interface TitleBarProps {
 /** Replaces the system title bar, which cannot be made taller. */
 export const TitleBar: React.FC<TitleBarProps> = ({
   workspace,
+  workspaces,
+  activeWorkspaceId,
+  windowedIds,
+  onSelectWorkspace,
+  onWorkspaceContextMenu,
   title,
   notice,
   onBringBack,
 }) => {
   const [maximized, setMaximized] = useState(false);
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const activeTabRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -33,21 +46,87 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     return () => window.removeEventListener('resize', sync);
   }, []);
 
+  useEffect(() => {
+    const strip = stripRef.current;
+    const active = activeTabRef.current;
+    if (!strip || !active) return;
+    const stripRect = strip.getBoundingClientRect();
+    const rect = active.getBoundingClientRect();
+    if (rect.left < stripRect.left + 1 || rect.right > stripRect.right - 1) {
+      active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [activeWorkspaceId, workspaces?.length]);
+
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [Boolean(workspaces)]);
+
+  const showWorkspaceTabs = Boolean(workspaces && workspaces.length > 0 && onSelectWorkspace);
+
   return (
     <header className="title-bar" data-tauri-drag-region>
-      {notice && (
-        <div className="title-bar-notice" role="status">
-          {notice}
+      {showWorkspaceTabs ? (
+        <div className="title-bar-tabs-wrap">
+          <div ref={stripRef} className="title-bar-workspaces" role="tablist" aria-label="Workspaces">
+            {workspaces!.map((ws) => {
+              const isActive = ws.id === activeWorkspaceId;
+              const isWindowed = Boolean(windowedIds?.has(ws.id));
+              return (
+                <button
+                  key={ws.id}
+                  ref={isActive ? activeTabRef : undefined}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className={`title-bar-ws-tab ${isActive ? 'active' : ''} ${
+                    isWindowed ? 'windowed' : ''
+                  }`}
+                  onClick={() => onSelectWorkspace!(ws.id)}
+                  onContextMenu={(e) => {
+                    if (!onWorkspaceContextMenu) return;
+                    e.preventDefault();
+                    onWorkspaceContextMenu(e, ws);
+                  }}
+                  title={`${ws.name}${
+                    isWindowed ? ' — open in its own window, click to show it' : ''
+                  } — Right-click for options`}
+                >
+                  <IconRenderer icon={ws.icon} fallbackKind="workspace" size={15} />
+                  <span className="title-bar-ws-name">{ws.name}</span>
+                  {isWindowed && <AppWindow size={11} className="title-bar-ws-windowed" />}
+                </button>
+              );
+            })}
+          </div>
         </div>
+      ) : (
+        (workspace || title) && (
+          <div className="title-bar-workspace">
+            {workspace && (
+              <IconRenderer icon={workspace.icon} fallbackKind="workspace" size={18} />
+            )}
+            <span>{workspace ? workspace.name : title}</span>
+          </div>
+        )
       )}
-      {(workspace || title) && (
-        <div className="title-bar-workspace">
-          {workspace && (
-            <IconRenderer icon={workspace.icon} fallbackKind="workspace" size={18} />
-          )}
-          <span>{workspace ? workspace.name : title}</span>
-        </div>
-      )}
+
+      <div className="title-bar-drag-spacer" data-tauri-drag-region>
+        {notice && (
+          <div className="title-bar-notice" role="status">
+            {notice}
+          </div>
+        )}
+      </div>
+
       <div className="title-bar-controls">
         {onBringBack && (
           <button
