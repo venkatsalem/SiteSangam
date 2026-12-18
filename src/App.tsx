@@ -169,6 +169,7 @@ export const App: React.FC = () => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const urlFocusedRef = useRef(false);
+  const [urlFocused, setUrlFocused] = useState(false);
   const pendingFocusUrlRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const saveInFlightRef = useRef(0);
@@ -1752,6 +1753,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.activeElement === urlInputRef.current) {
+          setUrlInput(activeTab?.kind === 'web' ? activeTab.url : '');
+          urlInputRef.current?.blur();
+          return;
+        }
         if (promptModal) {
           setPromptModal(null);
           return;
@@ -2078,9 +2084,15 @@ export const App: React.FC = () => {
           <div className="location-bar">
             <form
               className="url-form"
+              onClick={() => {
+                if (!urlFocused) {
+                  urlInputRef.current?.focus();
+                }
+              }}
               onSubmit={(e) => {
                 e.preventDefault();
                 if (urlInput.trim()) {
+                  urlInputRef.current?.blur();
                   void handleNavigateTab(activeTab.id, urlInput);
                 }
               }}
@@ -2093,14 +2105,20 @@ export const App: React.FC = () => {
                 type="text"
                 className="url-input"
                 value={urlInput}
-                onFocus={() => {
+                readOnly={!urlFocused}
+                onFocus={(e) => {
                   urlFocusedRef.current = true;
+                  setUrlFocused(true);
+                  const input = e.currentTarget;
+                  window.requestAnimationFrame(() => input.select());
                 }}
                 onBlur={() => {
                   urlFocusedRef.current = false;
+                  setUrlFocused(false);
                 }}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Enter URL or search DuckDuckGo..."
+                placeholder="Click to enter URL or search..."
+                title={urlFocused ? undefined : 'Click to edit URL (Ctrl/Cmd+L)'}
               />
             </form>
           </div>

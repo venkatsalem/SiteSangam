@@ -825,7 +825,7 @@ button:disabled {
 .location-bar {
   display: flex;
   align-items: center;
-  height: 38px;
+  height: 36px;
   padding: 0 8px;
   gap: 6px;
   background: var(--bg-chrome);
@@ -833,9 +833,35 @@ button:disabled {
   flex-shrink: 0;
 }
 
+/* Passive at rest so focus stays on page content; turns into an input box when clicked/focused. */
 .location-bar .url-form {
   flex: 1 1 auto;
   min-width: 0;
+  height: 28px;
+  background: transparent;
+  border-color: transparent;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.location-bar .url-form:hover:not(:focus-within) {
+  background: var(--bg-hover);
+}
+
+.location-bar .url-form:focus-within {
+  background: var(--bg-surface);
+  border-color: var(--accent);
+  cursor: text;
+}
+
+.location-bar .url-input {
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.location-bar .url-form:focus-within .url-input {
+  color: var(--text-primary);
+  cursor: text;
 }
 
 .url-form {
