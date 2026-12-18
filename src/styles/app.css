@@ -133,7 +133,46 @@ button:disabled {
   min-width: 0;
   flex: 0 1 auto;
   height: 100%;
-  padding-left: 2px;
+}
+
+/* Matches the left sidebar width so the '+' button sits above its icons and tabs align to the main column. */
+.title-bar-rail-slot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding-left: 12px;
+  height: 100%;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.title-bar-rail-slot.icon-only {
+  justify-content: center;
+  padding-left: 0;
+}
+
+/* Shared "New Workspace" button sitting in the L-frame corner above the workspace list. */
+.title-bar-ws-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 3px;
+  padding: 0;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.title-bar-ws-add:hover {
+  background: var(--titlebar-hover);
+  color: var(--text-primary);
+}
+
+.title-bar-ws-add:active {
+  opacity: 0.8;
 }
 
 .title-bar-workspaces {
@@ -142,7 +181,8 @@ button:disabled {
   gap: 2px;
   height: 100%;
   min-width: 0;
-  padding: 0 12px;
+  margin-left: -1px;
+  padding: 0 12px 0 0;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -218,6 +258,15 @@ button:disabled {
 .title-bar-ws-tab.active::after {
   right: -10px;
   background: radial-gradient(circle at 10px 0, transparent 10px, var(--bg-chrome) 10.5px);
+}
+
+/* First tab aligns flush with the sidebar's right border instead of curving over the sidebar. */
+.title-bar-ws-tab.active:first-child {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.title-bar-ws-tab.active:first-child::before {
+  display: none;
 }
 
 .title-bar-ws-tab.windowed > :not(.title-bar-ws-windowed) {
@@ -304,8 +353,8 @@ button:disabled {
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--bg-chrome);
-  border-right: 1px solid var(--border-chrome);
+  background: var(--bg-titlebar);
+  border-right: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
@@ -556,6 +605,10 @@ button:disabled {
   padding: 0 4px;
   justify-content: center;
   gap: 4px;
+}
+
+.workspace-rail.icon-only.no-create-btn .workspace-rail-header {
+  display: none;
 }
 
 .workspace-rail.icon-only .brand-title {

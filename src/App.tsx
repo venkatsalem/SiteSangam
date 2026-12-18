@@ -1889,9 +1889,19 @@ export const App: React.FC = () => {
       <TitleBar
         workspace={activeWorkspace}
         workspaces={windowWorkspaceId ? undefined : appState.workspaces}
+        railWidth={windowWorkspaceId ? undefined : railWidth}
         activeWorkspaceId={activeWorkspace.id}
         windowedIds={windowedIds}
         onSelectWorkspace={windowWorkspaceId ? undefined : handleSelectWorkspace}
+        onCreateWorkspace={
+          windowWorkspaceId
+            ? undefined
+            : () =>
+                openPrompt({
+                  kind: 'new-workspace',
+                  initialValue: nextDefaultWorkspaceName(appState.workspaces),
+                })
+        }
         onWorkspaceContextMenu={windowWorkspaceId ? undefined : handleWorkspaceContextMenu}
         notice={notice}
       />
@@ -1918,11 +1928,14 @@ export const App: React.FC = () => {
           errorToast={errorToast}
           onDismissError={() => setErrorToast(null)}
           onSelectWorkspace={handleSelectWorkspace}
-          onCreateWorkspace={() =>
-            openPrompt({
-              kind: 'new-workspace',
-              initialValue: nextDefaultWorkspaceName(appState.workspaces),
-            })
+          onCreateWorkspace={
+            isWindows
+              ? undefined
+              : () =>
+                  openPrompt({
+                    kind: 'new-workspace',
+                    initialValue: nextDefaultWorkspaceName(appState.workspaces),
+                  })
           }
           onWorkspaceContextMenu={handleWorkspaceContextMenu}
           onOpenSessions={() => setSessionsOpen(true)}

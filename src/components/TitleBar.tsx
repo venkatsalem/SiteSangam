@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppWindow, ArrowDownToLine, Copy, Minus, Square, X } from 'lucide-react';
+import { AppWindow, ArrowDownToLine, Copy, Minus, Plus, Square, X } from 'lucide-react';
 import type { Workspace } from '../../shared/types';
 import { siteSangamApi } from '../lib/siteSangamApi';
 import { IconRenderer } from './IconRenderer';
@@ -9,9 +9,12 @@ interface TitleBarProps {
   workspace?: Workspace | null;
   /** When provided (main window), shows all workspaces as tabs in the title bar. */
   workspaces?: Workspace[];
+  /** Matches the left workspace sidebar width so tabs align with the main column. */
+  railWidth?: number;
   activeWorkspaceId?: string;
   windowedIds?: ReadonlySet<string>;
   onSelectWorkspace?: (id: string) => void;
+  onCreateWorkspace?: () => void;
   onWorkspaceContextMenu?: (e: React.MouseEvent, ws: Workspace) => void;
   /** Used instead of a workspace name in a tab's own window. */
   title?: string | null;
@@ -25,9 +28,11 @@ interface TitleBarProps {
 export const TitleBar: React.FC<TitleBarProps> = ({
   workspace,
   workspaces,
+  railWidth,
   activeWorkspaceId,
   windowedIds,
   onSelectWorkspace,
+  onCreateWorkspace,
   onWorkspaceContextMenu,
   title,
   notice,
@@ -71,11 +76,29 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   }, [Boolean(workspaces)]);
 
   const showWorkspaceTabs = Boolean(workspaces && workspaces.length > 0 && onSelectWorkspace);
+  const isRailIconOnly = railWidth !== undefined && railWidth <= 92;
 
   return (
     <header className="title-bar" data-tauri-drag-region>
       {showWorkspaceTabs ? (
         <div className="title-bar-tabs-wrap">
+          <div
+            className={`title-bar-rail-slot ${isRailIconOnly ? 'icon-only' : ''}`}
+            style={railWidth !== undefined ? { width: railWidth } : undefined}
+            data-tauri-drag-region
+          >
+            {onCreateWorkspace && (
+              <button
+                type="button"
+                className="title-bar-ws-add"
+                title="New Workspace"
+                aria-label="New Workspace"
+                onClick={onCreateWorkspace}
+              >
+                <Plus size={15} strokeWidth={2.2} />
+              </button>
+            )}
+          </div>
           <div ref={stripRef} className="title-bar-workspaces" role="tablist" aria-label="Workspaces">
             {workspaces!.map((ws) => {
               const isActive = ws.id === activeWorkspaceId;

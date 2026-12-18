@@ -20,7 +20,7 @@ interface WorkspaceSidebarProps {
   errorToast?: string | null;
   onDismissError?: () => void;
   onSelectWorkspace: (id: string) => void;
-  onCreateWorkspace: () => void;
+  onCreateWorkspace?: () => void;
   onWorkspaceContextMenu: (e: React.MouseEvent, ws: Workspace) => void;
   onOpenSessions: () => void;
   onOpenVault: () => void;
@@ -60,19 +60,21 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     <aside
       className={`workspace-rail ${isCompact ? 'compact' : ''} ${isIconOnly ? 'icon-only' : ''} ${
         isResizing ? 'resizing' : ''
-      }`}
+      } ${onCreateWorkspace ? '' : 'no-create-btn'}`}
       style={{ width }}
     >
       <div className="workspace-rail-header">
         <span className="brand-title">SiteSangam</span>
-        <button
-          type="button"
-          className="icon-btn"
-          title="New Workspace"
-          onClick={onCreateWorkspace}
-        >
-          <Plus size={16} strokeWidth={2} />
-        </button>
+        {onCreateWorkspace && (
+          <button
+            type="button"
+            className="icon-btn"
+            title="New Workspace"
+            onClick={onCreateWorkspace}
+          >
+            <Plus size={16} strokeWidth={2} />
+          </button>
+        )}
       </div>
 
       <div className="workspace-list">
